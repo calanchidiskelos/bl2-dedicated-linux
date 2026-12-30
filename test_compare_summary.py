@@ -31,6 +31,23 @@ class CompareSummaryTests(unittest.TestCase):
         with self.assertRaises(ValueError):summarize([dict(seq=0,dialog_hooks=[]),row(2,'guest',1)])
         self.assertIsNone(between(row(1,'baseline',12),row(2,'guest',2)))
 
+    def test_dedicated_loader_clock_requires_one_stable_route(self):
+        rows=[dict(net=1,local=0,world='Loader',level='Interlude_P',streaming=8,loading=0,
+                   wall=t,seconds=t,event=event) for t,event in (
+                   (1,'WillowGame.WillowCoopGameInfo:PostLogin'),(44,'Tick'),
+                   (66,'begin/WillowGame.WillowCoopGameInfo:Logout'))]
+        self.assertEqual(simulation_clock(rows,1)['after_40s']['ratio'],1)
+        direct=[dict(r,world='Interlude_P',level=None) for r in rows]
+        for i in range(len(rows)):
+            for change in (dict(level=None),dict(level='Other'),dict(streaming=None),dict(streaming=0),
+                           dict(streaming=True),dict(loading=1),dict(local=1),direct[i]):
+                invalid=rows.copy()
+                invalid[i]=dict(rows[i],**change)
+                self.assertIsNone(simulation_clock(invalid,1))
+            mixed=direct.copy()
+            mixed[i]=rows[i]
+            self.assertIsNone(simulation_clock(mixed,1))
+
     def test_world_clock_rejects_restarts_travel_and_missing_boundaries(self):
         for net in (1,2):
             def sample(wall,seconds,event='Tick'):

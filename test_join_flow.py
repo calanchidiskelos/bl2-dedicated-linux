@@ -76,6 +76,27 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.advance.calls,0)
         self.assertFalse(selection_ready(self.rows()))
 
+    def test_confirmed_loader_allows_selection_and_observes_login(self):
+        self.world._path_name=lambda:'Loader.TheWorld'
+        self.world.CommittedPersistentLevel=Obj(_path_name=lambda:'Interlude_P.TheWorld:PersistentLevel')
+        self.poll()
+        self.poll()
+        self.assertTrue(selection_ready(self.rows()))
+        self.game.WorldInfo=self.world
+        self.flow.hook('PostLogin','pre')(self.game,None,None,None)
+        self.assertTrue(self.flow.closed)
+        self.assertEqual(self.rows()[-1]['join_event'],'PostLogin')
+
+    def test_uncommitted_loader_blocks_transition_and_hooks(self):
+        self.world._path_name=lambda:'Loader.TheWorld'
+        self.world.CommittedPersistentLevel=Obj(_path_name=lambda:'MenuMap.TheWorld:PersistentLevel')
+        self.game.WorldInfo=self.world
+        self.flow.hook('PostLogin','pre')(self.game,None,None,None)
+        self.assertFalse(self.flow.closed)
+        self.poll()
+        self.assertEqual(self.advance.calls,0)
+        self.assertFalse(selection_ready(self.rows()))
+
     def test_stale_state_after_successful_transitions_is_rejected(self):
         self.poll()
         self.gri.StartGameState=0

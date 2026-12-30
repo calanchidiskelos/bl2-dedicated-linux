@@ -19,6 +19,17 @@ def iw_route(obj):
         return ''
 
 
+def iw_interlude(world):
+    """Direct travel, or a confirmed dedicated Loader between transitions."""
+    pkg=iw_route(world).partition('.')[0].lower()
+    if pkg=='interlude_p':return True
+    try:
+        return (pkg=='loader' and world.NetMode==1 and not len(world.PreparingLevelNames)
+                and len(world.StreamingLevels)>0 and
+                iw_route(world.CommittedPersistentLevel).partition('.')[0].lower()=='interlude_p')
+    except Exception:return False
+
+
 def iw_names(obj):
     try:
         return [s for s in dir(obj) if not s.startswith('_') and s.isidentifier() and len(s)<80]
@@ -432,6 +443,7 @@ class InitWatch:
                 if v is not None:props[name]=v
             if props:values[cls]=props
         pkg=iw_route(world).split('.')[0].lower()
+        committed=pkg=='loader' and iw_interlude(world)
         gri=iw_get(world,'GRI')
         tracker=iw_get(gri,'MissionTracker')
         if tracker is not None and pkg in ('menumap','glacial_p','interlude_p') and pkg not in self.checked and world.TimeSeconds>1.5:
@@ -452,7 +464,7 @@ class InitWatch:
                         if route:self.watch(route)
                 except Exception:pass
         live=None
-        if tracker is not None and pkg in ('glacial_p','interlude_p') and world.TimeSeconds>2 and not len(engine.GamePlayers):
+        if tracker is not None and (committed or pkg in ('glacial_p','interlude_p')) and world.TimeSeconds>2 and not len(engine.GamePlayers):
             live=dict(active_mission=iw_call(tracker,'GetActiveMission') is not None,
                       playback=iw_scalar(iw_call(gri,'GetCurrPlaythrough')),
                       has_compatibility=iw_scalar(iw_call(engine.DLCManager,'HasCompatibilityData')),
@@ -460,7 +472,8 @@ class InitWatch:
             for field in ('MissionData','MissionList','Missions','ActiveMissions','MissionStates','MissionStatusData','WorldMissionData'):
                 try:live[field]=len(getattr(tracker,field))
                 except Exception:pass
-        row=dict(world=pkg if pkg in ('menumap','glacial_p','interlude_p') else 'other',
+        row=dict(world=pkg if pkg in ('menumap','glacial_p','interlude_p','loader') else 'other',
+                 level='interlude_p' if committed else None,
                  live=live,
                  tracker=iw_get(iw_get(world,'GRI'),'MissionTracker') is not None,
                  net=int(world.NetMode),players=int(world.Game.NumPlayers),

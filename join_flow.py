@@ -9,13 +9,13 @@ import time
 
 # The SDK sensor runs as one module. Import the same functions in local tests.
 if 'iw_start_pair' not in globals():
-    from init_watch import iw_start_pair, iw_route, iw_get, iw_func, iw_params, iw_scalar, iw_call
+    from init_watch import iw_start_pair, iw_route, iw_interlude, iw_get, iw_func, iw_params, iw_scalar, iw_call
 
 
 def jf_empty(world,engine,seed,sdk):
     if (not seed.verified or not seed.accepted or seed.recheck is not None
             or seed.stage!='retained' or seed.target!='interlude_p'
-            or iw_route(world).split('.')[0].lower()!='interlude_p'
+            or not iw_interlude(world)
             or int(world.NetMode)!=1 or len(engine.GamePlayers)
             or len(world.PreparingLevelNames) or not len(world.StreamingLevels)
             or str(world.Game.Class.Name)!='WillowCoopGameInfo'
@@ -76,13 +76,13 @@ class JoinFlow:
         def event(obj,_args,ret,_fn):
             try:
                 world=obj.WorldInfo
-                level=iw_route(world).split('.')[0].lower()
                 if self.listen:
+                    level=iw_route(world).split('.')[0].lower()
                     if level=='loader':
                         level=iw_route(world.CommittedPersistentLevel).split('.')[0].lower()
                     if (level!='interlude_p' or int(world.NetMode)!=2
                             or self.watch.listen_role(obj)!='guest'):return
-                elif level!='interlude_p' or int(world.NetMode)!=1:return
+                elif int(world.NetMode)!=1 or not iw_interlude(world):return
                 if phase=='pre':
                     if name in ('PostLogin','Logout'):self.closed=True
                     if len(self.stack)<24:self.stack.append(name)

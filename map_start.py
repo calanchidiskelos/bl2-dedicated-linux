@@ -3,7 +3,8 @@ import json
 import time
 
 if 'iw_start_pair' not in globals():
-    from init_watch import iw_route, iw_get, iw_scalar, iw_length
+    from init_watch import iw_route, iw_get, iw_scalar, iw_length, iw_interlude
+    from garage_probe import garage_probe
 
 
 class MapStart:
@@ -35,10 +36,12 @@ class MapStart:
     def observer(self,obj,args,_ret,_func):
         if self.track.ended:return
         try:
-            if iw_route(obj.WorldInfo).split('.')[0].lower()!='interlude_p':return
+            if not iw_interlude(obj.WorldInfo):return
             idx=self.track.index(args.InMission)
             if idx is None or idx<0:return
-            key=str(idx)+('_after' if self.seed.accepted else '_before')
+            # Loader may have accepted the same journal on a different tracker.
+            accepted=self.seed.accepted and iw_get(obj,'bDataValidated') is True
+            key=str(idx)+('_after' if accepted else '_before')
             self.observers[key]=self.observers.get(key,0)+1
         except Exception:pass
 
@@ -49,6 +52,7 @@ class MapStart:
     def early(self,obj,event):
         if self.done or self.track.ended or self.seed.attempted:return
         world=iw_get(obj,'WorldInfo')
+        # Loader has a separate commit sequence. Never seed it from this callback.
         if (world is None or iw_route(world).split('.')[0].lower()!='interlude_p'
                 or int(world.NetMode)!=1 or not world.Game or not world.GRI
                 or world.Game.GameReplicationInfo!=world.GRI or world.Game.NumPlayers!=0
@@ -78,7 +82,7 @@ class MapStart:
 
     def check(self,world,engine):
         if (self.track.ended or int(world.NetMode)!=1 or len(engine.GamePlayers)
-                or iw_route(world).split('.')[0].lower()!='interlude_p'):return
+                or not iw_interlude(world)):return
         phase='guest' if self.track.entered else 'empty'
         if phase in self.seen or world.Game.NumPlayers!=int(phase=='guest'):return
         self.seen.add(phase)

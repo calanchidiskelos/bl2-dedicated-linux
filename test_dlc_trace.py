@@ -131,6 +131,24 @@ class DlcTraceTests(unittest.TestCase):
             self.assertEqual(rows[-1]['RejectedContent'],1)
             self.assertEqual(rows[-1]['world'],'menumap')
 
+    def test_loader_commit_is_reported_without_raw_paths(self):
+        hooks=Record(add_hook=Mock(),Type=Record(PRE=0,POST=1))
+        engine=Record(DLCManager=Record(),DLCEnumerator=Record(),GamePlayers=[])
+        world=Record(_path_name=lambda:'Loader.TheWorld',NetMode=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            out=Path(tmp)/'trace.jsonl'
+            probe=DlcTrace(out,hooks)
+            probe.poll(world,engine,'Tick')
+            world.CommittedPersistentLevel=Record(_path_name=lambda:'Interlude_P.TheWorld:PRIVATE')
+            probe.poll(world,engine,'Tick')
+            world.CommittedPersistentLevel=Record(_path_name=lambda:'PRIVATE.TheWorld')
+            probe.poll(world,engine,'Tick')
+            data=out.read_text()
+            self.assertNotIn('private',data.lower())
+            rows=list(map(json.loads,data.splitlines()))
+            self.assertEqual([x['level'] for x in rows if x.get('world')=='loader'],
+                             [None,'interlude_p',None])
+
     def test_menu_arguments_are_independent(self):
         import runpy
         path=Path(__file__).with_name('options.py')

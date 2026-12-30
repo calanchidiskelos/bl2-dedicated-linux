@@ -54,6 +54,21 @@ class LanSessionTests(unittest.TestCase):
         self.assertFalse(self.probe.attempted)
         self.assertIsNone(self.probe.requested)
 
+    def test_dedicated_loader_excludes_direct_transitional_and_wrong_levels(self):
+        self.probe.via_loader=True
+        self.observe(12)
+        self.world._path_name=lambda:'Loader.TheWorld'
+        self.observe(15)
+        self.world.CommittedPersistentLevel=Obj(_path_name=lambda:'Glacial_P.TheWorld')
+        self.observe(18)
+        self.world.CommittedPersistentLevel=Obj(_path_name=lambda:'Interlude_P.TheWorld')
+        self.world.PreparingLevelNames=['Interlude_P']
+        self.observe(21)
+        self.assert_idle()
+        self.world.PreparingLevelNames=[]
+        self.observe(24)
+        self.interface.CreateOnlineGame.assert_called_once()
+
     def test_only_empty_dedicated_target_world_after_loading(self):
         for owner, attr, value in (
                 (self.world, "_path_name", lambda: "Interlude_P_Other.TheWorld"),

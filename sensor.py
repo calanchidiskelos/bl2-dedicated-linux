@@ -22,6 +22,7 @@ MAP_START = None
 AI_WATCH = None
 DIALOG_WATCH = None
 WORLD_COMPARE = None
+LOADER_TRIAL = None
 travel_attempted=False
 LIFECYCLE=('PreLogin','Login','PostLogin','Logout','RestartPlayer')
 
@@ -79,11 +80,15 @@ def sample(obj,event,args=None):
     normal=INIT_WATCH is not None and getattr(INIT_WATCH,'listen',False)
     if WORLD_COMPARE is not None and engine is not None:
         read(lambda:WORLD_COMPARE.poll(world,engine,event))
+    if LOADER_TRIAL is not None and engine is not None:
+        try:LOADER_TRIAL.poll(world,engine,event)
+        except Exception as exc:LOADER_TRIAL.stop(type(exc).__name__)
     if normal and engine is not None and event.endswith((':Timer',':Tick',':PlayerTick')):
         if JOIN_FLOW is not None and not JOIN_FLOW.registered:read(JOIN_FLOW.register)
         read(lambda:INIT_WATCH.character_tick(world,engine))
         if LAN is not None:read(lambda:LAN.observe(world,engine))
-    if WORLD_SEED is not None and event.endswith(':Timer'):
+    loader_ready=LOADER_TRIAL is None or LOADER_TRIAL.phase=='retained' and not LOADER_TRIAL.failed
+    if loader_ready and WORLD_SEED is not None and event.endswith(':Timer'):
         if INIT_WATCH is not None and engine is not None:
             read(lambda:INIT_WATCH.character_tick(world,engine))
         WORLD_SEED.poll(world,engine)
@@ -100,7 +105,7 @@ def sample(obj,event,args=None):
         if PLAY_PROBE is not None:
             try:PLAY_PROBE.poll(world,engine,WORLD_SEED)
             except Exception as exc:PLAY_PROBE.log(error=type(exc).__name__)
-    if not normal and LAN is not None and event.endswith(':Timer') and (WORLD_SEED is None or WORLD_SEED.verified):
+    if loader_ready and not normal and LAN is not None and event.endswith(':Timer') and (WORLD_SEED is None or WORLD_SEED.verified):
         LAN.observe(world,engine)
     if (TRAVEL_TARGET is not None and not travel_attempted
             and event.endswith((':StartMatch', ':Timer', ':Tick'))
@@ -113,7 +118,8 @@ def sample(obj,event,args=None):
         travel_attempted=True
         write(event='server_travel_requested')
         try:
-            world.ServerTravel(TRAVEL_TARGET+'?dedicated=true?bIsLanMatch=true?MaxPlayers=1',True,False)
+            destination='Loader' if LOADER_TRIAL is not None else TRAVEL_TARGET
+            world.ServerTravel(destination+'?dedicated=true?bIsLanMatch=true?MaxPlayers=1',True,False)
             write(event='server_travel_returned')
         except Exception as exc:
             write(event='server_travel_failed',kind=type(exc).__name__)
@@ -122,7 +128,15 @@ def callback_for(event):
     def on_event(obj,args,ret,func):
         global last
         if count>=MAX_ROWS:return
-        if (MAP_START is not None and travel_attempted and not MAP_START.done
+        if (LOADER_TRIAL is not None and LOADER_TRIAL.phase=='travel' and not LOADER_TRIAL.failed
+                and event.endswith((':PostBeginPlay',':StartMatch',':Timer',':Tick'))):
+            try:
+                w=obj.WorldInfo
+                if ci_package(w)=='interlude_p':
+                    engine=unrealsdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
+                    LOADER_TRIAL.poll(w,engine,event)
+            except Exception as exc:LOADER_TRIAL.stop(type(exc).__name__)
+        if (LOADER_TRIAL is None and MAP_START is not None and travel_attempted and not MAP_START.done
                 and event.endswith((':PostBeginPlay',':StartMatch',':Timer'))):
             try:MAP_START.early(obj,event)
             except Exception as exc:MAP_START.stop(type(exc).__name__)

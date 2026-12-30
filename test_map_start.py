@@ -48,6 +48,26 @@ class MapStartupTests(unittest.TestCase):
         self.assertTrue(self.start.done)
         self.seed.poll.assert_not_called()
 
+    def test_loader_observes_only_after_commit_and_never_uses_early_path(self):
+        self.world._path_name=lambda:'Loader.TheWorld'
+        self.world.StreamingLevels=[Obj(PackageName='Interlude_Dynamic',LoadedLevel=object())]
+        self.track.entered=False
+        self.track.index=lambda _:12
+        self.track.sdk.find_all=lambda cls:[]
+        self.seed.accepted=True
+        event=Obj(InMission=object())
+        self.start.observer(self.tracker,event,None,None)
+        self.start.check(self.world,self.engine)
+        self.assertFalse(self.start.observers or self.start.seen)
+        self.world.CommittedPersistentLevel=Obj(_path_name=lambda:'Interlude_P.TheWorld:PersistentLevel')
+        self.start.early(self.actor,'timer')
+        self.seed.poll.assert_not_called()
+        self.assertFalse(self.start.done)
+        self.start.observer(self.tracker,event,None,None)
+        self.start.check(self.world,self.engine)
+        self.assertEqual(self.start.seen,{'empty'})
+        self.assertEqual(self.start.observers,{'12_after':1})
+
     def test_wait_for_validation_without_consuming_the_attempt(self):
         self.tracker.bDataValidated=False
         self.start.early(self.actor,'pre')
@@ -56,3 +76,10 @@ class MapStartupTests(unittest.TestCase):
         self.tracker.bDataValidated=True
         self.start.early(self.actor,'valid')
         self.seed.poll.assert_called_once_with(self.world,self.engine,early=True)
+
+    def test_intermediate_acceptance_does_not_count_for_a_new_tracker(self):
+        self.seed.accepted=True
+        self.track.index=lambda _:12
+        self.tracker.bDataValidated=False
+        self.start.observer(self.tracker,Obj(InMission=object()),None,None)
+        self.assertEqual(self.start.observers,{'12_before':1})

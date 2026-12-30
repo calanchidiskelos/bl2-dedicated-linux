@@ -196,6 +196,10 @@ class DlcTrace:
         row={'world':title if title in ('menumap','glacial_p','interlude_p','loader') else 'other',
              'net':int(world.NetMode),'local':len(engine.GamePlayers),
              'state':dlc_status(dlc_read(manager,'ContentState'))}
+        if title=='loader':
+            try:level=str(world.CommittedPersistentLevel._path_name()).partition('.')[0].lower()
+            except Exception:level=None
+            row['level']=level if level in ('interlude_p','glacial_p') else None
         row.update({name:dlc_count(manager,name) for name in COUNTS})
         row.update({name:dlc_count(enum,name) for name in BUNDLES})
         row.update({name:dlc_status(dlc_read(manager,name)) for name in FLAGS})

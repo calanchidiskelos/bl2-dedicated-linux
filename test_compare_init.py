@@ -42,6 +42,26 @@ class CompareInitTests(unittest.TestCase):
         self.world.CommittedPersistentLevel=Obj(_path_name=lambda:'Interlude_P.TheWorld')
         self.assertTrue(ci_interlude(self.world,self.engine,True))
 
+    def test_dedicated_loader_requires_loaded_interlude_and_selection_for_garage(self):
+        w=self.world
+        w._path_name=lambda:'Loader.TheWorld'
+        w.CommittedPersistentLevel=Obj(_path_name=lambda:'Interlude_P.TheWorld')
+        self.assertTrue(ci_interlude(w,self.engine,False))
+        for key,value in (('CommittedPersistentLevel',None),('StreamingLevels',[]),
+                          ('StreamingLevels',None),('PreparingLevelNames',['Other']),
+                          ('CommittedPersistentLevel',Obj(_path_name=lambda:'Other.TheWorld'))):
+            with patch.object(w,key,value):
+                self.assertFalse(ci_interlude(w,self.engine,False))
+        self.probe.map_time=time.monotonic()-8
+        w.Game.StartGameState=w.GRI.StartGameState=0
+        self.probe.poll(w,self.engine,'Engine.GameInfo:PostCommitMapChange')
+        self.probe.ai.sample.assert_called_once_with(w,self.engine,None)
+        self.probe.dialog.sample.assert_called_once_with(w,self.engine,None)
+        self.probe.garage.sample.assert_not_called()
+        w.Game.StartGameState=w.GRI.StartGameState=2
+        self.probe.poll(w,self.engine,'Engine.GameInfo:StartMatch')
+        self.probe.garage.sample.assert_called_once_with(w,self.engine,None)
+
     def test_snapshot_once_per_stable_phase(self):
         self.probe.map_time=time.monotonic()-8
         for i in range(3):

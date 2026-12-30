@@ -1,5 +1,32 @@
 # BL2 Dedicated Linux
 
+## Esperimento con Loader sul dedicato
+
+Con `--via-loader` il server passa da `MenuMap` a `Loader`, ripristina il diario e chiede al gioco un secondo `ServerTravel` verso `Interlude_P`. Il mondo finale è distinto da `Loader`. Nella LAN normale, invece, il gioco conserva `Loader` e vi carica il livello persistente. Il test permette di separare l'ordine del ripristino dalla presenza di un giocatore locale.
+
+Per una verifica senza ospiti, definire `LAB` e `SAVE` come nella sezione sul diario ed eseguire nel laboratorio privato
+
+```bash
+python3 -B -I lab.py "$LAB" steam-travel --map Interlude_P \
+  --refresh-before-travel --init-compatibility --world-seed --join-flow selection \
+  --mission-track --early-journal --dlc-trace --discover --broadcast \
+  --reference-save "$SAVE" --private-audio --compare-init --via-loader
+```
+
+Per la prova autorizzata con un solo personaggio di test, aggiungere insieme `--campaign-guest --play-probe --shot-origin --instant-bullets`. Usare un backup separato sul PC. Il canale si apre solo dopo i controlli in assenza di giocatori. Richiedere le conferme `loader_confirmed`, `campaign_ready` e `link=ready` prima dell'ingresso.
+
+In `observer/loader.jsonl` la fase `retained` certifica la seconda lettura sul mondo finale. Confrontare con `startup.jsonl` per gli stati, i gruppi di obiettivi e i progressi delle 16 missioni, e con `compare.jsonl` per l'ordine delle registrazioni. L'opzione usa la proiezione della campagna di riferimento, senza ripresa dei progressi di altri esperimenti. Il controllo delle serrande osserva il comportamento del gioco senza attivare interruttori o alterare collisioni.
+
+Le due conferme `loader_confirmed` ed `early_journal` sono distinte. La prima richiede la convalida su Loader, una campagna verificata e stabile sul mondo di arrivo e una lettura a server vuoto aggiornata. La seconda indica se il ripristino sul mondo di arrivo ha preceduto le prime registrazioni osservate di entrambe le missioni. Una registrazione anticipata della mappa viene annotata e consente di misurarne gli effetti con l'ospite solo a diario completo.
+
+### Verifica delle stazioni visitate
+
+Per una verifica senza ospiti aggiungere `--station-check` al comando con `--via-loader`. L'opzione è incompatibile con le opzioni di ingresso. Legge dal riferimento le [stazioni visitate e l'ultima stazione](https://github.com/gibbed/Gibbed.Borderlands2/blob/e7afdaf45265024725d55d9d19dfee5ce077ff2b/projects/Gibbed.Borderlands2.ProtoBufFormats/WillowTwoSave/WillowTwoPlayerSaveGame.cs#L534-L549) senza modificare il file. La verifica riguarda il riferimento di Interlude. Per ogni nome si richiede una sola definizione nel catalogo di base, con una sola eccezione per `GD_Anemone_FastTravel.SanctuaryIntro`. Quando un nome del catalogo di base compare anche nel pacchetto Sage, il test usa la definizione di base. Qualsiasi altra ambiguità ferma la prova.
+
+Il controllo confronta `FastTravelLocations` prima e dopo l'inizializzazione e alla seconda lettura, con i conteggi della maschera di rete. Una prova valida richiede corrispondenza delle località e fase `retained` nel file `observer/loader.jsonl`. Il laboratorio non cancella le località esistenti, non esegue spostamenti e non indica come selezionabile una destinazione dal solo conteggio lato server.
+
+Nel test a server vuoto il mondo è passato da 0 a 26 nomi del riferimento e 26 bit attivi. Le due letture distano circa 12 secondi. Quattro stazioni avevano `bSendOnly`. Dopo questa prova il filtro è stato ristretto al percorso Anemone osservato. Restano da verificare la replica sul client e il viaggio di andata e ritorno.
+
 ## Confronto tra LAN normale e dedicato
 
 [Risultati e limiti del confronto su Interlude](CONFRONTO-MONDO.md)

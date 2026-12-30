@@ -56,8 +56,9 @@ def content_state(sdk, engine, game, current):
 
 
 class LanSession:
-    def __init__(self, sdk, target, logfile, refresh=False):
+    def __init__(self, sdk, target, logfile, refresh=False,via_loader=False):
         self.sdk = sdk
+        self.via_loader=via_loader
         self.target = target
         self.logfile = Path(logfile)
         self.attempted = False
@@ -71,7 +72,11 @@ class LanSession:
             fp.write(json.dumps(row, sort_keys=True)+'\n')
 
     def observe(self, world, engine):
-        if (str(world._path_name()).split('.')[0].lower() != self.target.lower()
+        package=str(world._path_name()).split('.')[0].lower()
+        if self.via_loader and (self.target.lower()!='interlude_p' or package!='loader'
+                or maybe(lambda:str(world.CommittedPersistentLevel._path_name()).partition('.')[0].lower())!='interlude_p'):
+            return
+        if ((not self.via_loader and package!=self.target.lower())
                 or int(world.NetMode)!=1 or len(engine.GamePlayers)!=0
                 or world.Game.NumPlayers!=0 or world.Game.MaxPlayers!=1
                 or len(world.PreparingLevelNames)!=0 or len(world.StreamingLevels)==0):

@@ -44,6 +44,22 @@ def label(raw):
     return raw.decode("ascii") if re.fullmatch(rb'[A-Za-z0-9._:]{1,130}',raw) else None
 
 
+def visited_stations(data):
+    """Read visited teleporter names in save order and require the last station among them."""
+    save=fields(data)
+    if not 1<=len(save[16])<=128 or len(save[17])!=1:
+        raise ValueError('Invalid station count')
+    def station(raw):
+        if not isinstance(raw,bytes) or not re.fullmatch(rb'[A-Za-z0-9_]{1,63}',raw):
+            raise ValueError('Invalid station name')
+        return raw.decode('ascii')
+    names=[station(raw) for raw in save[16]]
+    seen={name.casefold() for name in names}
+    if len(seen)!=len(names) or station(save[17][0]).casefold() not in seen:
+        raise ValueError('Inconsistent visited stations')
+    return names
+
+
 def campaign(data):
     save=fields(data)
     last=one(save,49)

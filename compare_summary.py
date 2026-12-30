@@ -90,15 +90,22 @@ def simulation_clock(rows,net):
     """Compare Unreal world time with monotonic time on a single Interlude visit."""
     begin='WillowGame.WillowCoopGameInfo:PostLogin'
     end='begin/WillowGame.WillowCoopGameInfo:Logout'
-    def matching(row):
-        area='level' if net==2 else 'world'
-        return (row.get('net')==net and row.get('local')==net-1 and
-                str(row.get(area)).lower()=='interlude_p' and row.get('loading')==0)
-    starts=[i for i,r in enumerate(rows) if matching(r) and r.get('event')==begin]
-    stops=[i for i,r in enumerate(rows) if matching(r) and r.get('event')==end]
+    def route(row):
+        if row.get('net')!=net or row.get('local')!=net-1 or row.get('loading')!=0:return None
+        committed=str(row.get('level')).lower()=='interlude_p'
+        if net==2:return 'lan' if committed else None
+        if net!=1:return None
+        world=str(row.get('world')).lower()
+        if world=='interlude_p':return 'direct'
+        if (world=='loader' and committed and type(row.get('streaming')) is int
+                and row['streaming']>0):return 'loader'
+        return None
+    starts=[i for i,r in enumerate(rows) if r.get('event')==begin and route(r)]
+    stops=[i for i,r in enumerate(rows) if r.get('event')==end and route(r)]
     if len(starts)!=1 or len(stops)!=1 or stops[0]<=starts[0]:return None
     part=rows[starts[0]:stops[0]+1]
-    if any(not matching(r) or any(type(r.get(k)) not in (int,float) for k in ('seconds','wall'))
+    initial_route=route(part[0])
+    if any(route(r)!=initial_route or any(type(r.get(k)) not in (int,float) for k in ('seconds','wall'))
            for r in part):return None
     if any(b['seconds']<a['seconds'] or b['wall']<a['wall'] for a,b in zip(part,part[1:])):
         return None

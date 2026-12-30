@@ -2,6 +2,9 @@
 import re
 from itertools import islice
 
+if 'iw_start_pair' not in globals():
+    from init_watch import iw_interlude
+
 
 def garage_probe(sdk,world,log):
     def get(obj,key):
@@ -24,7 +27,7 @@ def garage_probe(sdk,world,log):
         return {key:v for key in names if (v:=flag(obj,key)) is not None}
 
     try:
-        if (path(world).split('.')[0].lower()!='interlude_p' or int(world.NetMode)!=1
+        if (not iw_interlude(world) or int(world.NetMode)!=1
                 or world.Game.NumPlayers!=0 or world.Game.MaxPlayers!=1 or len(world.GRI.PRIArray)
                 or world.Game.GameReplicationInfo!=world.GRI or len(world.PreparingLevelNames)
                 or str(world.Game.Class.Name)!='WillowCoopGameInfo'):return

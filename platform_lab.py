@@ -171,6 +171,7 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
                     'LAN = None', "LAN = NormalLan(unrealsdk, DEST.with_name('lan.jsonl'))")
             elif env.get('BL2_DISCOVERY')=='1':
                 refresh=env.get('BL2_REFRESH_CONTENT')=='1'
+                # The two-step trial ends in a new Interlude_P world.
                 source=(here/'discovery.py').read_text()+'\n'+source.replace(
                     'LAN = None', f"LAN = LanSession(unrealsdk, TRAVEL_TARGET, DEST.with_name('lan.jsonl'), refresh={refresh})")
             if env.get('BL2_COMPARE_INIT')=='1':
@@ -180,6 +181,14 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
                            part=='ai_watch' and 'class AIWatch:' in source))
                 source=source.replace('WORLD_COMPARE = None',code+
                     "\nWORLD_COMPARE = InitCompare(DEST.with_name('compare.jsonl'), INIT_WATCH)")
+            if env.get('BL2_VIA_LOADER')=='1':
+                stations=None
+                if env.get('BL2_STATION_CHECK')=='1':
+                    from campaign import visited_stations
+                    need(not env.get('BL2_CAMPAIGN_GUEST') and not normal,'Empty station check only')
+                    stations=visited_stations(decoded)
+                source=source.replace('LOADER_TRIAL = None',(here/'loader_trial.py').read_text()+
+                    f"\nLOADER_TRIAL = LoaderTrial(DEST.with_name('loader.jsonl'), WORLD_SEED, {stations!r})")
             sensor=runtime/'travel.py'
             if mode=='steam-travel':
                 source=source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL']))

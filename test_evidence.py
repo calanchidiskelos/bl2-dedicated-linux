@@ -57,6 +57,30 @@ class CampaignReadiness(unittest.TestCase):
         self.rows[0]['live']['needs_pack']=True
         self.assertFalse(self.ready())
 
+    def test_loader_requires_independent_committed_interlude_evidence(self):
+        for row in (self.world,self.content,self.rows[0]):
+            row.update(world='LoAdEr',level='InTerLude_P')
+        def check(target='Interlude_P',enabled=True):
+            return campaign_ready([self.world],[self.content],self.rows,16,target,via_loader=enabled)
+        self.assertTrue(check())
+        self.assertFalse(check(enabled=False))
+        self.assertFalse(check(enabled='True'))
+        for row in (self.world,self.content,self.rows[0]):
+            for key,invalid in [('world','Interlude_P'),('world','other'),('level',None),('level','Glacial_P')]:
+                original=row[key]
+                row[key]=invalid
+                self.assertFalse(check())
+                del row[key]
+                self.assertFalse(check())
+                row[key]=original
+        for key,invalid in [('loading',1),('streaming',0),('streaming',True),('local',1),('players',1)]:
+            original=self.world[key]
+            self.world[key]=invalid
+            self.assertFalse(check())
+            self.world[key]=original
+        for row in (self.world,self.content,self.rows[0]):row['level']='Glacial_P'
+        self.assertFalse(check('Glacial_P'))
+
     def test_reject_partial_or_premature_readback(self):
         for key,value in dict(sets=15,progress=0,mode=1,journal_matches=False,t=53).items():
             rows=self.rows.copy()

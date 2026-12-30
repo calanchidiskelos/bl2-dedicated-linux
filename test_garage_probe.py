@@ -52,6 +52,16 @@ class GarageTests(unittest.TestCase):
         self.assertNotIn('Controller',json.dumps(self.rows))
         self.assertTrue(door.bCollideActors)
 
+    def test_loader_tracks_only_committed_interlude(self):
+        self.world._path_name=lambda:'Loader.TheWorld:PersistentLevel.WorldInfo_0'
+        self.run_probe()
+        self.world.CommittedPersistentLevel=Obj(_path_name=lambda:'Other.TheWorld:PersistentLevel')
+        self.run_probe()
+        self.assertFalse(self.rows)
+        self.world.CommittedPersistentLevel=Obj(_path_name=lambda:'Interlude_P.TheWorld:PersistentLevel')
+        self.run_probe()
+        self.assertEqual(self.rows[0]['garage_layers'][0]['package'],'interlude_dynamic')
+
     def test_bound_scan_and_missing_classes(self):
         self.objects['Engine.InterpActor']=[None]*1000
         self.objects['Engine.Sequence']=None

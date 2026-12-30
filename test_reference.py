@@ -4,7 +4,7 @@ from types import SimpleNamespace as Record
 from unittest.mock import Mock, patch
 import tempfile
 import unittest
-from campaign import campaign, fields, world_seed as project_world
+from campaign import campaign, fields, visited_stations, world_seed as project_world
 from steam_session import seed_copy
 import world_seed
 from init_watch import iw_route, iw_get, iw_scalar, iw_names, iw_character, InitWatch
@@ -110,6 +110,33 @@ class CharacterTests(unittest.TestCase):
             self.assertNotIn('before_logout',path.read_text())
             guest.before_logout(self.world,self.engine)
             self.assertIsNone(json.loads(path.read_text().splitlines()[-1])['before_logout']['saving'])
+
+
+class VisitedStationsTests(unittest.TestCase):
+    @staticmethod
+    def record(names,last=b'Interlude'):
+        # Length-delimited protobuf fields 16 and 17, all samples shorter than 128.
+        return (b''.join(b'\x82\x01'+bytes([len(name)])+name for name in names)
+                +b'\x8a\x01'+bytes([len(last)])+last)
+
+    def test_order_and_case_preserved(self):
+        raw=self.record([b'Z_1',b'Interlude',b'A'],b'interlude')
+        self.assertEqual(visited_stations(raw),['Z_1','Interlude','A'])
+        self.assertEqual(visited_stations(self.record([b'Interlude'])),['Interlude'])
+
+    def test_count_and_length_bounds(self):
+        names=[b'Interlude',b'X'*63]+[str(i).encode('ascii') for i in range(126)]
+        self.assertEqual(len(visited_stations(self.record(names))),128)
+        for invalid in ([],names+[b'Extra'],[b'Interlude',b'X'*64]):
+            with self.assertRaises(ValueError):visited_stations(self.record(invalid))
+
+    def test_reject_ambiguous_or_malformed_stations(self):
+        for name in (b'',b'bad.name',b'A B',b'X\n',b'\xff',b'Interlude',b'INTERLUDE'):
+            with self.assertRaises(ValueError):visited_stations(self.record([b'Interlude',name]))
+        for raw in (self.record([b'Other']),self.record([b'A'],b'A.') ,
+                    b'\x82\x01\x01A',b'\x80\x01\x01'+self.record([b'Interlude']),
+                    self.record([b'Interlude'])+self.record([]),self.record([b'Interlude'])[:-1]):
+            with self.assertRaises(ValueError):visited_stations(raw)
 
 
 class ReferenceTests(unittest.TestCase):

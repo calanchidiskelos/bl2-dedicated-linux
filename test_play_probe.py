@@ -60,6 +60,19 @@ class GameplayTests(unittest.TestCase):
             with self.subTest(key=key),patch.object(obj,key,value):
                 self.assertIsNone(gp_guest(self.world,self.engine))
 
+    def test_loader_guest_requires_confirmed_stable_level(self):
+        self.world._path_name=lambda:'Loader.TheWorld'
+        self.world.StreamingLevels=[1]
+        self.assertIsNone(gp_guest(self.world,self.engine))
+        self.world.CommittedPersistentLevel=Obj(_path_name=lambda:'Interlude_P.TheWorld:PersistentLevel')
+        self.assertIs(gp_guest(self.world,self.engine),self.pc)
+        for key,value in (('PreparingLevelNames',['Other']),('StreamingLevels',[]),('NetMode',2),
+                          ('CommittedPersistentLevel',Obj(_path_name=lambda:'Other.TheWorld'))):
+            with self.subTest(key=key),patch.object(self.world,key,value):
+                self.assertIsNone(gp_guest(self.world,self.engine))
+                self.probe.poll(self.world,self.engine,self.seed)
+                self.timer.assert_not_called()
+
     def test_distances_only(self):
         self.assertEqual(gp_dist(Obj(X=0,Y=0,Z=0),Obj(X=3,Y=4,Z=0)),5)
         self.assertIsNone(gp_dist(Obj(X=0,Y=0,Z=0),Obj(X=float('inf'),Y=1,Z=1)))

@@ -17,12 +17,15 @@ def ci_package(value):
 
 def ci_interlude(world,engine,listen):
     package=ci_package(world)
+    if package=='loader':
+        if ci_package(iw_get(world,'CommittedPersistentLevel'))!='interlude_p':return False
+        if not listen and not iw_length(world,'StreamingLevels'):return False
+    elif listen or package!='interlude_p':
+        return False
     return (world.NetMode==(2 if listen else 1) and len(engine.GamePlayers)==int(listen)
-            and ((package=='loader' and ci_package(world.CommittedPersistentLevel)=='interlude_p')
-                 if listen else package=='interlude_p')
             and str(world.Game.Class.Name)=='WillowCoopGameInfo'
             and world.Game.NumPlayers in (int(listen),int(listen)+1)
-            and not len(world.PreparingLevelNames) and world.GRI is not None
+            and iw_length(world,'PreparingLevelNames')==0 and world.GRI is not None
             and world.GRI.MissionTracker is not None)
 
 

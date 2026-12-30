@@ -6,7 +6,7 @@ import json
 
 if 'iw_start_pair' not in globals():
     from init_watch import (iw_remote_pri,iw_func,iw_params,iw_route,iw_get,iw_scalar,
-                            iw_start_state)
+                            iw_start_state,iw_interlude)
 
 
 def gp_xyz(v):
@@ -31,7 +31,7 @@ def gp_dist(a,b):
 
 
 def gp_guest(world,engine):
-    if (iw_route(world).split('.')[0].lower()!='interlude_p'
+    if (not iw_interlude(world)
             or str(world.Game.Class.Name)!='WillowCoopGameInfo'
             or world.Game.GameReplicationInfo!=world.GRI):
         return None
@@ -129,7 +129,7 @@ class PlayProbe:
                     _,frame=self.frames.pop()
                     if method!='ProjectileDefinitionFire':return
                 world=gun.WorldInfo
-                if (int(world.NetMode)!=1 or world.Game.NumPlayers!=1 or world.Game.MaxPlayers!=1
+                if (not iw_interlude(world) or int(world.NetMode)!=1 or world.Game.NumPlayers!=1 or world.Game.MaxPlayers!=1
                         or len(world.GRI.PRIArray)!=1):return
                 pri=world.GRI.PRIArray[0]
                 pawn=pri.Owner.Pawn
@@ -181,7 +181,7 @@ class PlayProbe:
             if self.ended or self.counts.get(method,0)>=300:return
             try:
                 world=obj.WorldInfo
-                if int(world.NetMode)!=1 or world.Game.NumPlayers!=1 or len(world.GRI.PRIArray)!=1:return
+                if not iw_interlude(world) or int(world.NetMode)!=1 or world.Game.NumPlayers!=1 or len(world.GRI.PRIArray)!=1:return
                 pc=world.GRI.PRIArray[0].Owner
                 if pc is None or str(pc.Class.Name)!='WillowPlayerController' or pc.bDeleteMe:return
                 pawn=pc.Pawn

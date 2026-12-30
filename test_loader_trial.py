@@ -1,0 +1,300 @@
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace as Obj
+import unittest
+from unittest.mock import Mock,patch
+
+import lab
+from init_watch import iw_interlude
+from loader_trial import LoaderTrial,lt_empty,lt_stations
+from world_seed import WorldSeed
+
+
+class LoaderTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.seed=Obj(seed=dict(mode=2,missions=[{}]*16),target='interlude_p',
+                      attempted=False,accepted=False,verified=False,stage='precheck',
+                      sdk=Obj(find_all=Mock(return_value=[])),watch=Obj(start=time.monotonic()),
+                      world_levels=Mock(),snapshot=Mock(),locate=Mock(return_value=[1]*16))
+        self.probe=LoaderTrial(Path(tmp.name)/'loader.jsonl',self.seed)
+        dlc=Obj(InstalledContent=[1]*36,RejectedContent=[],bDlcEnumOutstanding=False,
+                HasCompatibilityData=lambda:True,NeedsCompatibilityPack=lambda:False)
+        self.engine=Obj(GamePlayers=[],DLCManager=dlc,DLCEnumerator=Obj(NamedDLCCompatibilityBundles=[1]*21))
+        gri=Obj(OverpowerLevelModifier=0,PRIArray=[],GetCurrPlaythrough=lambda:0,StartGameState=0)
+        self.world=Obj(_path_name=lambda:'Loader.TheWorld',NetMode=1,TimeSeconds=10,bStartup=False,bBegunPlay=True,
+            Game=Obj(Class=Obj(Name='WillowCoopGameInfo'),NumPlayers=0,MaxPlayers=1,GameReplicationInfo=gri),
+            GRI=gri,CommittedPersistentLevel=None,StreamingLevels=[],PreparingLevelNames=[],
+            PrepareMapChange=Mock(),CommitMapChange=Mock(),IsInSeamlessTravel=lambda:False,
+            IsMapChangeReady=lambda:True,IsPreparingMapChange=lambda:bool(self.world.PreparingLevelNames))
+        gri.MissionTracker=Obj(WorldInfo=self.world,bDeleteMe=False,MissionList=[1]*287,
+                              GetActiveMission=lambda:None,bDataValidated=False)
+        def apply(gri,tracker,*,inherited_mode=False):
+            if inherited_mode:self.assertEqual(gri.GetCurrPlaythrough(),2)
+            self.poll()
+            tracker.bDataValidated=True
+            self.seed.verified=self.seed.accepted=True
+            gri.GetCurrPlaythrough=lambda:2
+        self.seed.apply=Mock(side_effect=apply)
+        self.world.ServerTravel=Mock()
+        self.event='Engine.GameInfo:Timer'
+
+    def poll(self):
+        if self.world.StreamingLevels==[1]:
+            self.world.StreamingLevels=[Obj(bShouldBeVisible=True,LoadedLevel=Obj(),bIsVisible=True)]*6
+        self.probe.poll(self.world,self.engine,self.event)
+
+    def commit(self):
+        self.poll()
+        self.world.ServerTravel.assert_called_once_with('Interlude_P?dedicated=true?bIsLanMatch=true?MaxPlayers=1',True,False)
+        self.world._path_name=lambda:'Interlude_P.TheWorld'
+        self.world.StreamingLevels=[1]
+        self.poll()
+
+    def test_journal_before_commit_and_recheck_after_nine_seconds(self):
+        self.commit()
+        self.assertEqual(self.probe.phase,'mapped')
+        self.world.TimeSeconds+=8.9
+        self.poll()
+        self.seed.snapshot.assert_called_once()
+        self.world.TimeSeconds+=0.1
+        self.poll()
+        self.poll()
+        self.assertEqual(self.probe.phase,'retained')
+        self.assertEqual(self.seed.snapshot.call_count,2)
+        self.seed.apply.assert_called_once()
+        self.world.ServerTravel.assert_called_once()
+        self.assertTrue(iw_interlude(self.world))
+        self.world._path_name=lambda:'Loader.TheWorld'
+        self.world.PreparingLevelNames=['Interlude_P']
+        self.assertFalse(iw_interlude(self.world))
+
+    def test_role_content_and_player_guards(self):
+        for obj,key,value in ((self.world,'NetMode',2),(self.engine,'GamePlayers',[1]),
+                              (self.world.Game,'NumPlayers',1),(self.world.Game,'MaxPlayers',2),
+                              (self.world.GRI,'PRIArray',[1]),(self.engine.DLCManager,'RejectedContent',[1]),
+                              (self.engine.DLCEnumerator,'NamedDLCCompatibilityBundles',[]),
+                              (self.world.GRI,'OverpowerLevelModifier',2)):
+            with self.subTest(key=key),patch.object(obj,key,value):
+                self.assertFalse(lt_empty(self.world,self.engine,self.seed,'loader'))
+        self.seed.sdk.find_all.return_value=[Obj(Name='WillowPlayerController_0')]
+        self.poll()
+        self.world.ServerTravel.assert_not_called()
+
+    def test_do_not_retry_an_unverified_apply(self):
+        self.seed.apply.side_effect=None
+        self.poll()
+        self.poll()
+        self.seed.apply.assert_called_once()
+        self.assertTrue(self.probe.failed)
+        self.world.ServerTravel.assert_not_called()
+
+    def test_new_tracker_initialized_once(self):
+        self.poll()
+        self.world._path_name=lambda:'Interlude_P.TheWorld'
+        self.world.StreamingLevels=[1]
+        self.world.GRI.MissionTracker.bDataValidated=False
+        self.world.GRI.GetCurrPlaythrough=lambda:0
+        self.poll()
+        self.poll()
+        self.assertEqual(self.seed.apply.call_count,2)
+        self.assertEqual(self.probe.phase,'mapped')
+
+    def test_new_tracker_inherits_difficulty_only(self):
+        self.poll()
+        self.world._path_name=lambda:'Interlude_P.TheWorld'
+        self.world.StreamingLevels=[1]
+        self.world.GRI.MissionTracker.bDataValidated=False
+        for attr,value in [('bStartup',True),('bBegunPlay',False),('IsInSeamlessTravel',lambda:True)]:
+            with patch.object(self.world,attr,value):
+                self.poll()
+                self.assertEqual(self.seed.apply.call_count,1)
+        self.poll()
+        self.poll()
+        self.seed.apply.assert_called_with(self.world.GRI,self.world.GRI.MissionTracker,inherited_mode=True)
+        self.assertEqual(self.seed.apply.call_count,2)
+        self.assertEqual(self.probe.phase,'mapped')
+
+    def test_only_confirm_same_difficulty_on_a_new_unvalidated_tracker(self):
+        tracker=self.world.GRI.MissionTracker
+        gri=self.world.GRI
+        gri.SetCurrentPlaythrough=Mock()
+        mission=Obj(Class=Obj(Name='MissionDefinition'),ObjectiveDefs=[],ObjectiveSetDefs=[])
+        seed=WorldSeed(Obj(),Mock(),dict(mode=2,level=50,active='m',missions=[dict(
+            name='m',status=1,stage=50,progress=[],index=-1,heard=False)]),'Interlude_P')
+        seed.describe=Mock()
+        seed.snapshot=Mock(return_value=[mission])
+        seed.structure=Obj
+        tracker.InitializeWorldMissionState=Mock(return_value=False)
+        for mode,validated,active in [(1,False,None),(2,True,None),(2,None,None),(2,False,mission)]:
+            gri.GetCurrPlaythrough=Mock(return_value=mode)
+            tracker.bDataValidated=validated
+            tracker.GetActiveMission=Mock(return_value=active)
+            seed.apply(gri,tracker,inherited_mode=True)
+            tracker.InitializeWorldMissionState.assert_not_called()
+        tracker.GetActiveMission=Mock(return_value=None)
+        seed.apply(gri,tracker)
+        tracker.InitializeWorldMissionState.assert_not_called()
+        gri.SetCurrentPlaythrough.assert_not_called()
+        seed.apply(gri,tracker,inherited_mode=True)
+        tracker.InitializeWorldMissionState.assert_called_once()
+        gri.SetCurrentPlaythrough.assert_not_called()
+        self.assertFalse(seed.verified)
+
+    def test_pending_change_blocks_travel(self):
+        self.world.PreparingLevelNames=['MenuMap']
+        self.poll()
+        self.seed.apply.assert_not_called()
+        self.world.ServerTravel.assert_not_called()
+
+    def test_wait_for_visible_destination(self):
+        self.poll()
+        self.world._path_name=lambda:'Interlude_P.TheWorld'
+        layer=Obj(bShouldBeVisible=True,LoadedLevel=None,bIsVisible=False)
+        self.world.StreamingLevels=[layer]*6+[Obj(bShouldBeVisible=False)]
+        self.poll()
+        layer.LoadedLevel=Obj()
+        self.poll()
+        self.assertEqual(self.probe.phase,'travel')
+        layer.bIsVisible=True
+        self.poll()
+        self.assertEqual(self.probe.phase,'mapped')
+
+    def test_loss_of_validation_after_commit(self):
+        self.commit()
+        self.world.GRI.MissionTracker.bDataValidated=False
+        self.poll()
+        self.assertFalse(self.seed.verified)
+        self.assertTrue(self.probe.failed)
+
+    def test_cli_rejects_unscoped_loader(self):
+        for args in ([],['--guest'],['--listen-guest'],['--campaign-guest']):
+            with patch('sys.argv',['lab.py','.','steam-travel','--via-loader',*args]):
+                with self.assertRaisesRegex(SystemExit,'Loader'):lab.main()
+
+
+class StationTests(unittest.TestCase):
+    def setUp(self):
+        self.names=['Interlude','Sanctuary']
+        self.gri=Obj(FastTravelLocations=['interlude'],FastTravelLocationsBitfield=[1])
+        self.arg=Obj(Name='TravelLocation',Class=Obj(Name='ObjectProperty'),PropertyFlags=128,
+                     PropertyClass=Obj(_path_name=lambda:'WillowGame.TravelStationDefinition'))
+        self.gri.Class=Obj(_properties=lambda:[])
+        self.catalog=[Obj(Name=n,Class=Obj(Name='FastTravelStationDefinition'),
+                          _path_name=lambda n=n:'GD_FastTravelStations.Zone2.'+n) for n in self.names+['Other']]
+        self.sdk=Obj(find_all=lambda cls:self.catalog)
+        fn=Obj(_properties=lambda:[self.arg],
+               _path_name=lambda:'WillowGame.WillowGameReplicationInfo:AddFastTravelLocation')
+        self.gri.AddFastTravelLocation=Mock(side_effect=lambda x:self.gri.FastTravelLocations.append(x.Name),_func=fn)
+
+    def test_only_new_locations_and_check_retention(self):
+        self.assertTrue(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        self.assertTrue(lt_stations(self.gri,self.names,Mock(),False,self.sdk))
+        self.gri.AddFastTravelLocation.assert_called_once_with(self.catalog[1])
+        self.gri.FastTravelLocations.pop()
+        self.assertFalse(lt_stations(self.gri,self.names,Mock(),False,self.sdk))
+
+    def test_no_unknown_api_or_unexpected_locations(self):
+        with patch.object(self.arg.Class,'Name','IntProperty'):
+            self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        for collection in (self.catalog[1:],self.catalog+[Obj(Name='Interlude',Class=self.catalog[0].Class,extra=True)]):
+            with patch.object(self,'catalog',collection):
+                self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        self.gri.FastTravelLocations.append('NotInSave')
+        self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        self.gri.AddFastTravelLocation.assert_not_called()
+
+    def test_base_catalog_only_no_ambiguous_stations(self):
+        extra=Obj(Name='Sanctuary',Class=self.catalog[1].Class,_path_name=lambda:'GD_Sage_FastTravel.Sanctuary')
+        self.catalog.append(extra)
+        self.assertTrue(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        self.gri.AddFastTravelLocation.assert_called_once_with(self.catalog[1])
+        self.catalog.pop(1)
+        self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+
+    def test_no_guest_station_trial(self):
+        for flag in ('--guest','--listen-guest','--campaign-guest'):
+            with patch('sys.argv',['lab.py','.','steam-travel','--station-check','--via-loader',flag]):
+                with self.assertRaisesRegex(SystemExit,'Station check'):lab.main()
+
+    def test_one_unique_definition_in_anemone_package(self):
+        self.names[1]=self.catalog[1].Name='SanctuaryIntro'
+        self.catalog[1]._path_name=lambda:'GD_Anemone_FastTravel.SanctuaryIntro'
+        self.assertTrue(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        self.gri.AddFastTravelLocation.assert_called_once_with(self.catalog[1])
+
+    def test_anemone_exception_requires_exact_reference(self):
+        self.names[1]=self.catalog[1].Name='SanctuaryIntro'
+        for route in ['GD_Other.SanctuaryIntro','GD_Anemone_FastTravel.Other',
+                      'GD_Anemone_FastTravel.Zone.SanctuaryIntro']:
+            self.catalog[1]._path_name=lambda:route
+            self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        self.gri.AddFastTravelLocation.assert_not_called()
+
+    def test_missing_or_duplicate_names_after_api_call_stop_the_trial(self):
+        self.gri.AddFastTravelLocation.side_effect=lambda obj:None
+        self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        self.gri.AddFastTravelLocation.side_effect=lambda obj:self.gri.FastTravelLocations.extend([obj.Name]*2)
+        self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        self.assertFalse(lt_stations(self.gri,self.names,Mock(),False,self.sdk))
+
+    def test_multiple_foreign_definitions_or_bad_paths_cannot_be_applied(self):
+        self.catalog[1]._path_name=lambda:'GD_Other.Zone.Sanctuary'
+        self.catalog[0]._path_name=lambda:'GD_Other.Zone.Interlude'
+        self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        self.catalog[1]._path_name=lambda:'GD_FastTravelStations.Zone2.Sanctuary'
+        for route in ['','GD_Other.NoMatch','Game.Interlude']:
+            self.catalog[0]._path_name=lambda:route
+            self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
+        self.gri.AddFastTravelLocation.assert_not_called()
+
+
+class LoaderGateTests(unittest.TestCase):
+    def setUp(self):
+        self.steps=[dict(phase='journal',ready=True,t=1),
+                    dict(phase='journal',accepted=True,verified=True,validated=True,t=2),
+                    dict(phase='commit',request='ServerTravel',t=3),
+                    dict(phase='travel',inherited=False,mode=2,t=4),dict(phase='mapped',confirmed=True,streaming=8,t=6),
+                    dict(phase='retained',verified=True,local=0,players=0,t=15)]
+        state=dict(world='interlude_p',level=None,preparing=0,streaming=8,validated=True,
+                   players=0,local=0,net=1)
+        self.events=[dict(seq=0,world='loader',journal_result=True,validated=True,observers={},t=2),
+                     dict(seq=1,world='interlude_p',journal_result=True,validated=True,observers={},t=5),
+                     dict(seq=2,world='interlude_p',observer='roland_after'),
+                     dict(seq=3,world='interlude_p',observer='ramp_after'),
+                     dict(seq=4,phase='baseline',state=state,mode=2,t=16)]
+
+    def test_require_journal_commit_and_empty_world_in_order(self):
+        from steam_session import loader_ready
+        self.assertTrue(loader_ready(self.steps,self.events))
+        for i in range(len(self.steps)):
+            self.assertFalse(loader_ready(self.steps[:i]+self.steps[i+1:],self.events))
+        for i in range(len(self.events)):
+            self.assertFalse(loader_ready(self.steps,self.events[:i]+self.events[i+1:]))
+        for source,key,bad in ((self.events[0],'observers',{'roland_before':1}),
+                (self.events[1],'validated',False),(self.events[2],'observer','roland_before'),
+                (self.events[-1]['state'],'local',1),(self.events[-1]['state'],'level','menumap'),
+                (self.steps[1],'accepted',False),(self.steps[-1],'t',12),
+                (self.steps[3],'mode',1),(self.events[-1],'t',12)):
+            with patch.dict(source,{key:bad}):
+                self.assertFalse(loader_ready(self.steps,self.events))
+        self.assertFalse(loader_ready(self.steps,self.events+[dict(seq=5,state={},t=18)]))
+
+    def test_measure_late_observers_without_claiming_early_restore(self):
+        from steam_session import loader_ready
+        self.events[1:4]=[dict(seq=1,world='interlude_p',observer='roland_before'),
+                          dict(seq=2,world='interlude_p',observer='ramp_before'),
+                          dict(seq=3,world='interlude_p',journal_result=True,validated=True,
+                               observers={'roland_before':3,'ramp_before':15},t=5)]
+        self.assertFalse(loader_ready(self.steps,self.events))
+        self.assertTrue(loader_ready(self.steps,self.events,require_early=False))
+        self.events[3]['journal_result']=False
+        self.assertFalse(loader_ready(self.steps,self.events,require_early=False))
+
+    def test_incomplete_or_inherited_journal_is_never_an_admission_proof(self):
+        from steam_session import loader_ready
+        for obj,key,value in ((self.steps[3],'inherited',True),(self.events[1],'observers',None)):
+            with patch.dict(obj,{key:value}):
+                self.assertFalse(loader_ready(self.steps,self.events,require_early=False))

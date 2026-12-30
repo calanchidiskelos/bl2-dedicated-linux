@@ -1,5 +1,8 @@
 """One-shot application in the empty world. Only observe after a guest joins."""
 
+if __name__=='world_seed':
+    from init_watch import iw_interlude,iw_route,iw_get,iw_names,iw_scalar,iw_call
+
 
 class WorldSeed:
     def __init__(self,sdk,watch,projection,target='Glacial_P'):
@@ -19,7 +22,8 @@ class WorldSeed:
         self.measured=0
 
     def log(self,**values):
-        self.watch.log(bootstrap=self.stage,**values)
+        name='loader_'+self.stage if getattr(self,'staging',False) else self.stage
+        self.watch.log(bootstrap=name,**values)
 
     def structure(self):
         for kind in ('WillowGame.IMission:MissionStatusPlayerData','WillowGame.IMission.MissionStatusPlayerData'):
@@ -85,11 +89,13 @@ class WorldSeed:
                  selected=iw_route(tracker.GetActiveMission()).lower()==self.seed['active'].lower())
         return defs
 
-    def apply(self,gri,tracker):
+    def apply(self,gri,tracker,*,inherited_mode=False):
         self.stage='baseline'
         self.describe(tracker)
         definitions=self.snapshot(gri,tracker)
-        if int(gri.GetCurrPlaythrough())!=0 or tracker.GetActiveMission() is not None:
+        if (int(gri.GetCurrPlaythrough())!=(self.seed['mode'] if inherited_mode else 0)
+                or tracker.GetActiveMission() is not None
+                or (inherited_mode and iw_get(tracker,'bDataValidated') is not False)):
             self.log(skipped='nonempty')
             return
         if any(d is None for d in definitions):return
@@ -115,9 +121,9 @@ class WorldSeed:
         if not statuses or selected is None:return
         self.stage='mode'
         self.log(request=self.seed['mode'],reference_level=self.seed['level'])
-        gri.SetCurrentPlaythrough(None,self.seed['mode'])
+        if not inherited_mode:gri.SetCurrentPlaythrough(None,self.seed['mode'])
         mode=int(gri.GetCurrPlaythrough())
-        self.log(mode=mode)
+        self.log(mode=mode,inherited=inherited_mode,validated=iw_scalar(iw_get(tracker,'bDataValidated')))
         if mode!=self.seed['mode']:return
         self.stage='journal'
         self.log(request=len(statuses))
@@ -133,7 +139,8 @@ class WorldSeed:
 
     def poll(self,world,engine,early=False):
         if (self.attempted and self.recheck is None and self.accepted and self.measured<3
-                and iw_route(world).split('.')[0].lower()==self.target and int(world.NetMode)==1
+                and (iw_route(world).split('.')[0].lower()==self.target
+                     or self.target=='interlude_p' and iw_interlude(world)) and int(world.NetMode)==1
                 and not len(engine.GamePlayers) and world.Game.NumPlayers==1 and world.Game.MaxPlayers==1
                 and not len(world.PreparingLevelNames) and world.GRI and world.GRI.MissionTracker):
             if self.join_time is None:self.join_time=world.TimeSeconds

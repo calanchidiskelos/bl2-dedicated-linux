@@ -33,6 +33,8 @@ def main():
     cli.add_argument('--early-journal',action='store_true',help='Try restoring the journal during Interlude startup, before ordinary map timers')
     cli.add_argument('--private-audio',action='store_true',help='Try an ephemeral virtual output in the private lab only')
     cli.add_argument('--compare-init',action='store_true',help='Collect comparable startup, AI and dialogue observations on Interlude')
+    cli.add_argument('--via-loader',action='store_true',help='Dedicated Interlude via a private Loader world')
+    cli.add_argument('--station-check',action='store_true',help='Test visited stations in the disposable empty Loader trial')
     cli.add_argument('--resume-journal',action='append',default=[],
                      help='Apply a closed trial in order. Repeat for each subsequent partial journal.')
     cli.add_argument('--play-probe',action='store_true',help='Test character only. Shorten selection after client reply, request mission tracking once and observe firing')
@@ -40,6 +42,11 @@ def main():
     cli.add_argument('--instant-bullets',action='store_true',help='Try the stock hit scan pathway only for bullets fired by the verified guest')
     cli.add_argument('--map', dest='target', choices=['Interlude_P','Glacial_P','SouthernShelf_P','Sanctuary_P'], default='Interlude_P')
     opt = cli.parse_args()
+    need(not opt.station_check or (opt.via_loader and not (opt.campaign_guest or opt.guest or opt.listen_guest)),
+         'Station check requires an empty Loader run')
+    need(not opt.via_loader or (opt.compare_init and opt.early_journal and opt.mode=='steam-travel'
+         and not opt.guest and (not opt.campaign_guest or
+              (opt.play_probe and opt.shot_origin and opt.instant_bullets))),'Use the dedicated Loader comparison')
     need(not opt.resume_journal or (opt.mission_track and
          all(re.fullmatch(r'trial-[a-z0-9_]{8}',name) for name in opt.resume_journal)),
          'Use a closed mission trial name')
@@ -98,6 +105,7 @@ def main():
     need(re.search(r'"buildid"\s+"9218157"',(apps/'appmanifest_49520.acf').read_text()),'Unexpected Steam build')
     need(steam or opt.target=='Interlude_P','Only Steam trials accept a custom map')
     need((game/'WillowGame/CookedPCConsole'/(opt.target+'.upk')).is_file(), 'Missing map')
+    if opt.via_loader:need((game/'WillowGame/CookedPCConsole/Loader.upk').is_file(),'Missing Loader')
     need((proton/'bin/wine').is_file() and (base/'os/usr/lib/i386-linux-gnu/ld-linux.so.2').is_file(), 'Missing Proton or i386 runtime')
     need(int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text())[1])>=4500*1024, 'Defer while VM memory is low')
     need((HERE/'inside.py').is_file(), 'Incomplete probe')
@@ -158,6 +166,8 @@ def main():
         if opt.mission_track:env['BL2_MISSION_TRACK']='1'
         if opt.early_journal:env['BL2_EARLY_JOURNAL']='1'
         if opt.compare_init:env['BL2_COMPARE_INIT']='1'
+        if opt.via_loader:env['BL2_VIA_LOADER']='1'
+        if opt.station_check:env['BL2_STATION_CHECK']='1'
         if opt.private_audio:
             env['BL2_LAB_AUDIO']='1'
             bind(HERE/'private_audio.py','/private_audio.py')

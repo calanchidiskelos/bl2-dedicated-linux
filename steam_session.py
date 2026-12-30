@@ -128,6 +128,62 @@ def selection_ready(rows):
                     for x,value in zip(states[1:],(0,1,2,2)) for k in ('game_state','gri_state'))
             and all(type(states[-1].get(k)) is int and states[-1][k]==0 for k in ('local','players')))
 
+def loader_ready(steps,events,*,require_early=True):
+    """Confirm real Loader startup and journal order from two independent logs."""
+    if not steps or not events or any(not isinstance(x,dict) or 'error' in x for x in steps+events):
+        return False
+    try:
+        final=steps[-1]
+        if (final['phase']!='retained' or final['verified'] is not True
+                or final['local']!=0 or final['players']!=0):return False
+        prepare,=[x for x in steps if x.get('ready') is True]
+        commit,=[x for x in steps if 'request' in x]
+        check,=[x for x in steps if x['phase']=='journal' and 'accepted' in x]
+        mapped,=[x for x in steps if x.get('confirmed') is True]
+        if (prepare['phase']!='journal' or commit['request']!='ServerTravel'
+                or not check['accepted'] is True or not check['verified'] is True
+                or check['validated'] is not True or not mapped['streaming']>0
+                or not prepare['t']<=check['t']<=commit['t']<=mapped['t']<=final['t']
+                or final['t']-mapped['t']<8):return False
+        if [x.get('seq') for x in events]!=list(range(len(events))):return False
+        journal,=[x for x in events if 'journal_result' in x and x.get('world')=='loader']
+        if (journal['journal_result'] is not True or journal['validated'] is not True
+                or journal.get('observers') or not prepare['t']<=journal['t']<=commit['t']):return False
+        transit,=[x for x in steps if 'inherited' in x]
+        if (type(transit['mode']) is not int or transit['mode'] not in (0,2)
+                or not commit['t']<=transit['t']<=mapped['t']):return False
+        applied=[x for x in events if 'journal_result' in x and x.get('world')=='interlude_p']
+        # A tracker already validated before our readback is a different
+        # startup path. Do not assign Loader's timestamps to it.
+        if transit['inherited'] is not False:return False
+        last,=applied
+        if (last['journal_result'] is not True or last['validated'] is not True
+                or not transit['t']<=last['t']<=mapped['t']
+                or not isinstance(last.get('observers'),dict)):return False
+        registrations=[x for x in events if 'observer' in x and x.get('world')=='interlude_p']
+        if require_early and (last['observers'] or
+                any(x['seq']<=last['seq'] for x in registrations)):return False
+        if any(x['observer'] not in ('roland_after','ramp_after','roland_before','ramp_before')
+               for x in registrations):return False
+        for label in ('roland','ramp'):
+            group=[x for x in registrations if x['observer'].startswith(label+'_')]
+            if not group:return False
+            for x in group:
+                before=x['seq']<last['seq']
+                if x['observer']!=label+('_before' if before else '_after'):return False
+                if before and not last['observers'].get(x['observer']):return False
+        latest=next(x for x in reversed(events) if 'state' in x)
+        if (latest['t']<final['t'] or any(x['seq']>=latest['seq'] for x in registrations)
+                or any(x.get('phase') in ('guest','joining') for x in events)):return False
+        state=latest['state']
+        return (latest['phase']=='baseline' and state['world']=='interlude_p' and state['level'] in (None,'interlude_p')
+                and state['net']==1 and state['players']==0 and state['local']==0
+                and state['validated'] is True and state['streaming']>0 and state['preparing']==0
+                and latest['mode']==2)
+    except (ValueError,TypeError,KeyError,StopIteration,IndexError):
+        return False
+
+
 def run(emit,watch=False):
     if any(prefix.iterdir()) or any(p.exists()!=watch for p in (game/'Binaries/Win32/ddraw.dll',game/'Binaries/Win32/Plugins',game/'sdk_mods')):
         raise SystemExit('Game environment is not clean')
@@ -164,12 +220,15 @@ def run(emit,watch=False):
     staging=seed.is_dir()
     campaign=os.environ.get('BL2_CAMPAIGN_GUEST')=='1'
     normal=os.environ.get('BL2_LISTEN_GUEST')=='1'
+    via_loader=os.environ.get('BL2_VIA_LOADER')=='1'
+    if via_loader and (menu or staging or target!='Interlude_P' or guest!=campaign):
+        raise SystemExit('Invalid dedicated Loader trial')
     if normal and not (watch and menu and guest and staging and view and not campaign
             and os.environ.get('BL2_DISCOVERY')=='1' and os.environ.get('BL2_PRIVATE_BROADCAST')=='1'):
         raise SystemExit('Normal LAN requires an isolated host and guest')
     if campaign and (not guest or staging or menu or target not in ('Glacial_P','Interlude_P')):
         raise SystemExit('Private LAN campaign cannot mount a save')
-    expected=int(os.environ['BL2_MISSION_COUNT']) if campaign else 0
+    expected=int(os.environ['BL2_MISSION_COUNT']) if campaign or via_loader else 0
     if staging and not normal and (guest or menu or os.environ.get('BL2_INIT_COMPATIBILITY')!='1'):
         raise SystemExit('Incompatible trial')
     staged=None
@@ -184,7 +243,7 @@ def run(emit,watch=False):
     if staging and os.environ.get('BL2_WORLD_SEED')=='1':deadline=start+161
     selecting=os.environ.get('BL2_JOIN_FLOW')=='selection'
     shot_origin=os.environ.get('BL2_SHOT_ORIGIN')=='1'
-    if selecting and not guest:deadline=start+175
+    if selecting and not guest:deadline=start+(202 if os.environ.get('BL2_VIA_LOADER')=='1' else 175)
     steam=sp.Popen(args,**hidden)
     audio_at=30 if os.environ.get('BL2_LAB_AUDIO')=='1' else None
     try:
@@ -244,7 +303,11 @@ def run(emit,watch=False):
                     available=available and mission_ready(observations(game/'sdk_mods/mission.jsonl'))
                 if guest and os.environ.get('BL2_REFRESH_CONTENT')=='1':
                     available=available and content_enumerated(lan_rows)
-                if campaign:
+                if via_loader:
+                    steps=observations(game/'sdk_mods/loader.jsonl')
+                    events=observations(game/'sdk_mods/compare.jsonl')
+                    available=available and loader_ready(steps,events,require_early=False)
+                if campaign or via_loader:
                     available=available and campaign_ready(snap,observations(game/'sdk_mods/dlc.jsonl'),
                         observations(game/'sdk_mods/startup.jsonl'),expected,target)
                 if normal:
@@ -255,6 +318,7 @@ def run(emit,watch=False):
                         emit(normal_lan=True,local=1,lan_ready=True)
                 elif available and assess(s,snap,udp_seconds,target)['dedicated']:
                     announced=True
+                    if via_loader:emit(loader_confirmed=True,early_journal=loader_ready(steps,events))
                     if campaign:emit(campaign_ready=True,missions=expected,dlc=36,compatibility=21,local=0)
                     emit(dedicated_map=target,server_no_local_player=True,lan_ready=discovery)
                 if guest and announced:
@@ -264,6 +328,9 @@ def run(emit,watch=False):
                     link=Thread(target=listen,args=(deadline,emit,discovery,broadcast),daemon=True)
                     link.start()
             if guest and t>(1400 if normal else 215 if campaign else 160) and link is None:break
+            if via_loader and link is None and any('error' in row for row in observations(game/'sdk_mods/loader.jsonl')):
+                emit(loader_aborted=True)
+                break
             if link is not None and not link.is_alive():
                 if ended is None:ended=now
                 if now-ended>=15:break

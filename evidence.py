@@ -82,25 +82,31 @@ def content_enumerated(rows):
     return False
 
 
-def campaign_ready(world,content,startup,expected,target='Glacial_P'):
+def campaign_ready(world,content,startup,expected,target='Glacial_P',via_loader=False):
     """Require independent, matching evidence from the current isolated run."""
     if type(expected) is not int or not 1<=expected<=128:return False
     if target not in ('Glacial_P','Interlude_P'):return False
+    if type(via_loader) is not bool or (via_loader and target!='Interlude_P'):return False
     target=target.lower()
+    def matches(row,raw=False):
+        if via_loader:
+            return row['world'].lower()=='loader' and row['level'].lower()==target
+        return (row['world'].lower() if raw else row['world'])==target
     try:
         w=world[-1]
-        if (w['world'].lower()!=target or w['game']!='WillowCoopGameInfo'
+        if (not matches(w,raw=True) or w['game']!='WillowCoopGameInfo'
                 or any(type(w[k]) is not int or w[k]!=v for k,v in
                        dict(net=1,local=0,limit=1,players=0,identities=0,loading=0).items())
+                or (via_loader and type(w['streaming']) is not int)
                 or not w['streaming']>0):return False
         d=next(x for x in reversed(content) if 'world' in x)
-        if (d['world']!=target or d['local']!=0 or d['net']!=1
+        if (not matches(d) or d['local']!=0 or d['net']!=1
                 or d['InstalledContent']!=36 or d['RejectedContent']!=0
                 or d['NamedDLCCompatibilityBundles']!=21 or d['ContentPackages']!=21
                 or d['bDlcEnumOutstanding'] is not False or d['bDlcOfferEnumInstallPending'] is not False):
             return False
         live=next(x for x in reversed(startup) if 'world' in x)
-        if (live['world']!=target or live['net']!=1 or live['local']!=0 or live['players']!=0
+        if (not matches(live) or live['net']!=1 or live['local']!=0 or live['players']!=0
                 or live['live']['has_compatibility'] is not True or live['live']['needs_pack'] is not False
                 or live['live']['playback']!=2
                 or live['campaign']['WillowGame.WillowGameReplicationInfo']['OverpowerLevelModifier']!=0):

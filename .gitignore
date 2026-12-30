@@ -35,6 +35,8 @@
 !/compare_dialog.py
 !/test_compare_dialog.py
 !/compare_init.py
+!/loader_trial.py
+!/test_loader_trial.py
 !/test_compare_init.py
 !/compare_summary.py
 !/test_compare_summary.py
