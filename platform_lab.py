@@ -118,8 +118,9 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
                 compatibility=env.get('BL2_INIT_COMPATIBILITY')=='1'
                 source=(here/'dlc_trace.py').read_text()+'\n'+source.replace(
                     'TRACE = None', f"TRACE = DlcTrace(DEST.with_name('dlc.jsonl'), hooks, before={before}, compatibility={compatibility})")
+                guest_trace=env.get('BL2_CAMPAIGN_GUEST')=='1'
                 source=(here/'init_watch.py').read_text()+'\n'+source.replace(
-                    'INIT_WATCH = None', "INIT_WATCH = InitWatch(DEST.with_name('startup.jsonl'), unrealsdk)")
+                    'INIT_WATCH = None', f"INIT_WATCH = InitWatch(DEST.with_name('startup.jsonl'), unrealsdk, guest={guest_trace})")
                 if env.get('BL2_WORLD_SEED')=='1':
                     source=(here/'world_seed.py').read_text()+'\n'+source.replace(
                         'WORLD_SEED = None', 'WORLD_SEED = WorldSeed(unrealsdk, INIT_WATCH, '+repr(projection)+')')

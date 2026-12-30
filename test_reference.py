@@ -6,10 +6,56 @@ import unittest
 from campaign import campaign, fields, world_seed as project_world
 from steam_session import seed_copy
 import world_seed
-from init_watch import iw_route, iw_get, iw_scalar, iw_names
+from init_watch import iw_route, iw_get, iw_scalar, iw_names, InitWatch
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_guest_trace_is_limited_and_does_not_read_parameters(self):
+        class NoRead:
+            def __getattribute__(self,name):raise AssertionError(name)
+        cls='WillowGame.WillowPlayerController'
+        name='ServerSetSaveGameData'
+        sdk=Record(hooks=Record(Type=Record(POST=1),add_hook=Mock()))
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'events'
+            normal=InitWatch(path,sdk)
+            normal.watch_guest(cls,name,cls+':'+name)
+            guest=InitWatch(path,sdk,guest=True)
+            guest.watch_guest(cls,'OtherMethod',cls+':OtherMethod')
+            sdk.hooks.add_hook.assert_not_called()
+            guest.watch_guest(cls,name,cls+':'+name)
+            sdk.hooks.add_hook.assert_called_once()
+            args=sdk.hooks.add_hook.call_args.args
+            self.assertEqual(args[1],1)
+            for _ in range(10):
+                self.assertIsNone(args[-1](*([NoRead()]*4)))
+            self.assertEqual(guest.guest_counts,{name:10})
+            self.assertEqual(path.read_text().count('"guest_event"'),1)
+
+    def test_guest_observation_never_reapplies_the_save(self):
+        tracker=Record()
+        gri=Record(PRIArray=[1],MissionTracker=tracker)
+        world=Record(_path_name=lambda:'Glacial_P.TheWorld',NetMode=1,TimeSeconds=10,
+                     GRI=gri,PreparingLevelNames=[],StreamingLevels=[1],Game=Record(NumPlayers=1,MaxPlayers=1))
+        engine=Record(GamePlayers=[])
+        with patch.object(world_seed,'iw_route',iw_route,create=True):
+            probe=world_seed.WorldSeed(Record(),Mock(),{})
+            probe.attempted=probe.accepted=probe.verified=True
+            probe.watch.guest_counts={}
+            probe.apply=Mock()
+            probe.snapshot=Mock()
+            probe.world_levels=Mock()
+            for t in (10,12,13,16,25,30,55,80):
+                world.TimeSeconds=t
+                probe.poll(world,engine)
+            self.assertEqual(probe.snapshot.call_count,3)
+            self.assertEqual(probe.world_levels.call_count,3)
+            world.Game.NumPlayers=0
+            gri.PRIArray=[]
+            probe.poll(world,engine)
+            probe.apply.assert_not_called()
+            self.assertEqual(probe.snapshot.call_count,3)
+
     def test_world_uses_native_mode_and_journal_without_a_player(self):
         helpers=dict(iw_route=iw_route,iw_get=iw_get,iw_scalar=iw_scalar,iw_names=iw_names)
         name='GD_A.M_Quest'

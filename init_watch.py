@@ -69,12 +69,26 @@ def iw_call(obj,method):
         return None
 
 class InitWatch:
+    # Server-visible events only. An absent callback alone does not establish
+    # that the remote client skipped a step. Never inspect save/RPC parameters.
+    guest_events={
+        'WillowGame.WillowPlayerController': frozenset((
+            'AttemptReplicateSaveGame','CreateSaveGameReplicationChannel',
+            'NotifyReceivedSaveGameChannel','ClientApplySaveGame','ServerSetSaveGameData',
+            'ServerUpdatePRIWithSaveGame','ServerSetItemSaveGameData',
+            'ServerSetWeaponSaveGameData','ServerItemSaveGameDataCompleted',
+            'ApplyPlayerSaveGameData','ApplyInventorySaveGameData','ApplyWeaponSaveGameData',
+            'ServerRequestMissionData','ClientReceiveMissionData','ClientValidateMissionData')),
+        'WillowGame.MissionTracker': frozenset(('SendMissionData','RemoteUpdateMissionData')),
+    }
     dlc=re.compile(r'dlc|compatibility|downloadable|installcontent|title(screen|menu)|press(start|anykey)|postfrontend|frontend(start|loaded)|^start$|^onstart$|^inputkey$',re.I)
     campaign=re.compile(r'playthrough|gamestage|difficult|experiencelevel|overpowerlevel|^level(cap|number)|^current(level|mission)|^numplayers|^mission(level|progress)|savegame(manager|loader)|^missiontracker|^regiongamestage|^load(save|game)',re.I)
     excluded=re.compile(r'license|marketplace|password|token|key(?!$)|privilege|entitlement|ownership|auth|purchase|account|^WPS_|^PROPERTY_',re.I)
 
-    def __init__(self,path,sdk):
+    def __init__(self,path,sdk,guest=False):
         self.path=Path(path)
+        self.guest=guest
+        self.guest_counts={}
         self.sdk=sdk
         self.start=time.monotonic()
         self.routes=set()
@@ -86,6 +100,25 @@ class InitWatch:
         self.next_scan=-1
         self.checked=set()
         self.log(begin=True)
+
+    def guest_observer(self,name):
+        def after(_obj,_args,_ret,_func):
+            try:
+                n=self.guest_counts.get(name,0)+1
+                self.guest_counts[name]=n
+                if n==1:self.log(guest_event=name)
+            except Exception:
+                pass
+        return after
+
+    def watch_guest(self,cls,name,path):
+        if not self.guest or name not in self.guest_events.get(cls,()):return
+        api=self.sdk.hooks
+        try:
+            api.add_hook(path,api.Type.POST,'bl2_dlc_startup.guest',self.guest_observer(name))
+            self.log(guest_registered=name)
+        except Exception as exc:
+            self.log(guest_unavailable=name,kind=type(exc).__name__)
 
     def log(self,**kw):
         if self.n>=500:
@@ -131,6 +164,7 @@ class InitWatch:
         properties=[]
         for name in names:
             if self.excluded.search(name) or not (self.dlc.search(name) or self.campaign.search(name)
+                    or (self.guest and name in self.guest_events.get(cls,()))
                     or re.search('savegame|savedgame|missiondata|regionstage|globalinstance|missiontracker|worlddata|savefile|loadplayer',name,re.I)
                     or cls.endswith(('SaveGameManager','MissionTracker')) and re.search('Load|Mission|Sav|Init|Region',name)):
                 continue
@@ -143,6 +177,7 @@ class InitWatch:
             if not re.fullmatch(r'(?:Engine|WillowGame|GearboxFramework)\.\w+:\w+',path):
                 path=cls+':'+name
             methods[name]=iw_params(fn)
+            self.watch_guest(cls,name,path)
             if name in ('InitializeWorldMissionState','SetCurrentPlaythrough','SetPlaythroughOverride',
                         'GetAllMissions','SetActiveMission','RefreshDLC','GetCachedPlayerSaveGame'):
                 try:self.log(signature=path,args=[iw_arg(p) for p in fn._properties() if int(p.PropertyFlags)&128])

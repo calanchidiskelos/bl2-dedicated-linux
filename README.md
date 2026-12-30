@@ -2,6 +2,8 @@
 
 ## Ingresso LAN con campagna e DLC
 
+**Ingresso LAN riuscito. Caricamento del personaggio errato.** L'ospite ha trovato la sessione dopo l'avvio normale di SHiFT. Il server ha registrato `PostLogin` con un giocatore remoto e zero giocatori locali. Sul PC il personaggio selezionato al livello 51 è comparso al livello 1 senza equipaggiamento né missioni. Usare soltanto un personaggio di prova e un backup verificato. La [scheda del collaudo](INGRESSO-LAN.md) riporta i risultati e i limiti.
+
 La [verifica a server vuoto](PROVA-CAMPAGNA.md) ha confermato 36 contenuti accettati, UVHM OP 0 e 16 stati di missione con i relativi obiettivi. Per provare l'ingresso di un singolo PC autorizzato usare l'opzione specifica `--campaign-guest`. La vecchia opzione `--guest` da sola rimane incompatibile con la diagnostica DLC.
 
 ```bash
@@ -18,7 +20,7 @@ La presenza della lobby e il traffico UDP non dimostrano l'ingresso. Verificare 
 
 Laboratorio sperimentale per verificare se la versione Windows di Borderlands 2 può ospitare un client originale su Ubuntu, senza GPU dedicata e senza giocatore locale. Il progetto usa Steam e Proton. Lo sviluppo di un eseguibile Linux nativo è fuori dalla prova iniziale.
 
-**Ultimo test Windows prima della correzione DLC.** Il passaggio dal menu a Windshear Waste con `ServerTravel` ha avviato `Glacial_P` con `NetMode=1`, zero giocatori locali e limite di un ospite. Il client originale ha trovato la partita LAN con 0/1 giocatori, poi ha visualizzato `dlgDlcCompatMismatch` al tentativo di ingresso. Il laboratorio funziona separatamente da [BL2 Mod Server](https://github.com/calanchidiskelos/bl2-mod).
+**Test precedente alla correzione DLC.** Il passaggio dal menu a Windshear Waste con `ServerTravel` ha avviato `Glacial_P` con `NetMode=1`, zero giocatori locali e limite di un ospite. Il client originale ha trovato la partita LAN con 0/1 giocatori, poi ha visualizzato `dlgDlcCompatMismatch` al tentativo di ingresso. Il laboratorio funziona separatamente da [BL2 Mod Server](https://github.com/calanchidiskelos/bl2-mod).
 
 ## Prime osservazioni
 

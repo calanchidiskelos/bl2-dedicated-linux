@@ -138,6 +138,7 @@ class WorldSeed:
                 self.measured+=1
                 self.stage='guest_check'
                 try:
+                    self.log(guest_events=dict(self.watch.guest_counts))
                     self.snapshot(world.GRI,world.GRI.MissionTracker)
                     self.world_levels(world)
                 except Exception as exc:self.log(error=type(exc).__name__)
