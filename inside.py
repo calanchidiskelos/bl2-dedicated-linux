@@ -1,0 +1,49 @@
+"""Executed only in private bubblewrap mount, network, IPC and process namespaces."""
+import json, os, resource, shutil, socket, subprocess as sp, sys, time
+from pathlib import Path
+sys.path.insert(0,'/')
+import observe
+os.umask(0o077)
+resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+def emit(**info):print(json.dumps(info,sort_keys=True),flush=True)
+def need(value,msg):
+    if not value:raise SystemExit(msg)
+mode,outer=sys.argv[1:]
+need(mode in observe.declarations(),'unknown experiment')
+need(str(os.stat('/proc/self/ns/net').st_ino)!=outer,'shared network')
+need([x[1] for x in socket.if_nameindex()]==['lo'],'non-local interface')
+need(socket.gethostname()=='localhost' and Path.home()==Path('/home/bl2'),'unisolated')
+wd=Path('/game/Binaries/Win32')
+need(list(Path('/home').iterdir())==[Path.home()], 'unexpected home directory')
+need(not any(Path(p).exists() for p in ['/dev/dri','/dev/snd','/tmp/.X11-unix/X192','/game/sdk_mods',wd/'Plugins',wd/'ddraw.dll']), 'unexpected host resource')
+steam=mode.startswith('steam-')
+need(Path('/home/bl2/.steam').exists()==steam,'unexpected Steam configuration')
+need(all('ro' in line.split()[5].split(',') for line in Path('/proc/self/mountinfo').read_text().splitlines() if line.split()[4].startswith('/game/')),'writable game files')
+with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as t:
+    t.bind(('127.0.0.1',0))
+    need(t.getsockname()[0]=='127.0.0.1','no loopback')
+emit(isolated=True,network='lo',game='read only',gpu=False,steam_client=steam,gameplay_mods=False,observer=mode=='steam-watch')
+sp.run(['ldconfig','-X','-C','/run/ld.so.cache'],check=True)
+if steam:
+    from steam_session import run
+    sys.exit(run(emit,mode=='steam-watch'))
+wine='/proton/bin/wine'
+os.environ.update(LD_LIBRARY_PATH='/proton/lib/x86_64-linux-gnu:/proton/lib/i386-linux-gnu',
+     WINEDLLPATH='/proton/lib/vkd3d:/proton/lib/wine', WINEPREFIX='/home/bl2/prefix',
+     WINEDEBUG='-all,err+all',PATH='/proton/bin:'+os.environ['PATH'])
+sp.run([wine,'--version'],check=True)
+for component in ('bin/wine','bin/wine64','lib/wine/i386-unix/ntdll.so','lib/wine/x86_64-unix/ntdll.so'):
+    r=sp.run(['ldd','/proton/'+component],capture_output=True,text=True)
+    need(r.returncode==0 and 'not found' not in r.stdout,'Missing libraries for '+component+' '+r.stdout[:800])
+Path('/tmp/.X11-unix').mkdir(mode=0o700)
+x=sp.Popen(['Xvfb',os.environ['DISPLAY'],'-nolisten','tcp','-screen','0','800x600x24','-noreset','-extension','MIT-SHM'],stdout=sp.DEVNULL)
+for _ in range(60):
+    if Path('/tmp/.X11-unix/X71').is_socket():break
+    time.sleep(.1)
+need(x.poll() is None and Path('/tmp/.X11-unix/X71').is_socket(),'virtual display unavailable')
+sp.run(['wine64','wineboot','-u'],timeout=48,check=True)
+sp.run(['wineserver','-w'],timeout=20,check=True)
+need(Path('/home/bl2/prefix/drive_c/windows/syswow64/kernel32.dll').exists(),'missing Win32')
+emit(prefix='new',graphics='virtual',ready=True)
+if mode!='check':
+    sys.exit(observe.run(mode,wd,emit))

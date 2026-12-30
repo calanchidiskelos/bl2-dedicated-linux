@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Offline BL2 compatibility lab, known Steam build. Orchestrator on Ubuntu x86_64."""
+import argparse, hashlib, os, re, subprocess, sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+EXE_SHA = '1231b384aea791bc51286664627d03e27d6a77ffd4ec3bb5001186c136504c17'
+WINDOWS = Path("Binaries/Win32")
+def need(ok, what):
+    if not ok:
+        raise SystemExit(what)
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('installation', type=Path, help='Directory containing home, session and os of the private BL2 lab')
+    from observe import declarations
+    cli.add_argument('mode', choices=declarations())
+    opt = cli.parse_args()
+    steam = opt.mode.startswith('steam-')
+    base = opt.installation.resolve(strict=True)
+    apps = base/'home/.steam/debian-installation/steamapps'
+    game = apps/'common/Borderlands 2'
+    proton = apps/'common/Proton 10.0/files'
+    exe = game/WINDOWS/'Borderlands2.exe'
+    need(os.geteuid()==1000 and not os.geteuid()==0, 'Expected unprivileged user 1000 in this lab')
+    need(exe.resolve()==exe and hashlib.sha256(exe.read_bytes()).hexdigest()==EXE_SHA, 'Unexpected game executable')
+    need(re.search(r'"buildid"\s+"9218157"',(apps/'appmanifest_49520.acf').read_text()),'Unexpected Steam build')
+    need((game/'WillowGame/CookedPCConsole/Interlude_P.upk').is_file(), 'Missing map')
+    need((proton/'bin/wine').is_file() and (base/'os/usr/lib/i386-linux-gnu/ld-linux.so.2').is_file(), 'Missing Proton or i386 runtime')
+    need(int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text())[1])>=4500*1024, 'Defer while VM memory is low')
+    need((HERE/'inside.py').is_file(), 'Incomplete probe')
+    cmd=['/usr/bin/bwrap','--unshare-all','--die-with-parent','--new-session','--clearenv','--hostname','localhost',
+        '--proc','/proc','--dev','/dev','--tmpfs','/tmp','--tmpfs','/run','--tmpfs','/home','--dir','/home/bl2',
+        '--perms','0700','--dir','/run/user/1000','--dir','/var/tmp','--dir','/etc','--dir','/usr/lib']
+    def bind(src,dst=None):
+        cmd.extend(['--ro-bind',str(src),str(dst or src)])
+    def sym(src,dst):
+        cmd.extend(['--symlink',str(src),str(dst)])
+    for name in ['bin','sbin','lib','lib64']:
+        sym('usr/'+name,'/'+name)
+    for name in ('bin','sbin','libexec','lib64','share'):
+        if Path('/usr',name).exists():bind('/usr/'+name)
+    for sub in Path('/usr/lib').iterdir():
+        if sub.name in ('i386-linux-gnu','ld-linux.so.2'):continue
+        if sub.is_symlink():sym(os.readlink(sub),sub)
+        elif sub.exists():bind(sub)
+    bind(base/'os/usr/lib/i386-linux-gnu','/usr/lib/i386-linux-gnu')
+    sym('i386-linux-gnu/ld-linux.so.2','/usr/lib/ld-linux.so.2')
+    bind(base/'os/usr/lib/x86_64-linux-gnu','/opt/bl2/usr/lib/x86_64-linux-gnu')
+    for f in ('os-release','nsswitch.conf','hosts','protocols','services','localtime','fonts','alternatives','X11','glvnd','ld.so.cache'):
+        p=Path('/etc',f)
+        if p.exists() and f!='ld.so.cache':bind(p.resolve(),p)
+    for f in ('passwd','group','machine-id','ld.so.conf'):bind(base/'session'/f,'/etc/'+f)
+    bind('/var/cache/fontconfig')
+    if steam:bind('/sys')
+    else:bind('/sys/devices/system/cpu')
+    sym('/run/ld.so.cache','/etc/ld.so.cache')
+    sym('/run','/var/run')
+    bind(proton,'/proton')
+    # /game is the read-only, stock view for Wine. Steam has a separate view below.
+    for name in ('DLC','Engine','Gearbox','WillowGame','changelist.txt'):
+        p=game/name
+        need(p.resolve()==p,'Unexpected content link')
+        bind(p,'/game/'+name)
+    for file in sorted((game/WINDOWS).iterdir()):
+        if file.name.lower() in ('ddraw.dll','plugins'):continue
+        need(file.resolve()==file, 'Unexpected link in game binary folder')
+        bind(file,Path('/game')/WINDOWS/file.name)
+    bind(HERE/'inside.py','/inside.py')
+    bind(HERE/'observe.py','/observe.py')
+    bind(HERE/'evidence.py','/evidence.py')
+    env=dict(PATH='/usr/bin:/usr/sbin:/bin:/sbin',HOME='/home/bl2',USER='bl2',LOGNAME='bl2',
+        TMPDIR='/tmp',LANG='C.UTF-8',XDG_RUNTIME_DIR='/run/user/1000',DISPLAY=':71',
+        LIBGL_ALWAYS_SOFTWARE='true',GALLIUM_DRIVER='llvmpipe',LP_NUM_THREADS='1')
+    if steam:
+        from platform_lab import with_steam
+        with_steam(base,apps,HERE,cmd,env,bind,need,opt.mode=='steam-watch')
+    for k,v in env.items():cmd.extend(['--setenv',k,v])
+    cmd.extend(['--chdir','/home/bl2'])
+    if steam:cmd+=['/usr/bin/dbus-run-session','--']
+    cmd.extend(['/usr/bin/python3','-I','-B','/inside.py',opt.mode,
+                str(os.stat('/proc/self/ns/net').st_ino)])
+    print('Steam 49520 build 9218157, verified executable, mode',opt.mode,flush=True)
+    run=['/usr/bin/systemd-run','--user','--scope','--unit=bl2-dedicated-lab',
+         '--property=CPUQuota='+('200%' if steam else '100%'),'--property=CPUWeight=10','--property=IOWeight=10',
+         '--property=MemoryMax='+('4096M' if steam else '2048M'),'--property=MemorySwapMax=0','--property=TasksMax=720',
+         '/usr/bin/timeout','--kill-after=4s','250s' if steam else '145s',*cmd]
+    return subprocess.run(run,stdin=subprocess.DEVNULL).returncode
+if __name__=='__main__':
+    sys.path.insert(0,str(HERE))
+    sys.exit(main())
