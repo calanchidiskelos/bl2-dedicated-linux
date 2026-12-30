@@ -1,0 +1,13 @@
+# This project tracks only the lab source, tests and documentation.
+*
+!/.gitignore
+!/README.md
+!/lab.py
+!/inside.py
+!/observe.py
+!/options.py
+!/platform_lab.py
+!/sensor.py
+!/steam_session.py
+!/evidence.py
+!/test_evidence.py
