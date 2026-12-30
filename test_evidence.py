@@ -1,7 +1,54 @@
 """Offline evidence checks using synthetic log lines and game observations."""
 import unittest
 
-from evidence import assess, content_enumerated, exit_status, lan_ready
+from evidence import assess, content_enumerated, exit_status, lan_ready, menu_observed, campaign_ready
+
+
+class CampaignReadiness(unittest.TestCase):
+    def setUp(self):
+        self.world=dict(world='Glacial_P',game='WillowCoopGameInfo',net=1,local=0,limit=1,players=0,
+                        identities=0,loading=0,streaming=7)
+        self.content=dict(world='glacial_p',local=0,net=1,InstalledContent=36,RejectedContent=0,
+                          NamedDLCCompatibilityBundles=21,ContentPackages=21,bDlcEnumOutstanding=False,
+                          bDlcOfferEnumInstallPending=False)
+        state=dict(world='glacial_p',local=0,players=0,net=1,
+                   live=dict(has_compatibility=True,needs_pack=False,playback=2),
+                   campaign={'WillowGame.WillowGameReplicationInfo':dict(OverpowerLevelModifier=0)})
+        data=dict(journal_matches=True,mode=2,statuses=16,sets=16,progress=16,resolved=16)
+        self.rows=[state,dict(data,bootstrap='readback',t=50),dict(data,bootstrap='retained',t=62)]
+        for cls in ('WillowGame.WillowPlayerPawn','WillowGame.WillowPlayerController'):
+            self.rows.append(dict(objects=cls,bootstrap='retained',count=0))
+
+    def ready(self):
+        return campaign_ready([self.world],[self.content],self.rows,16)
+
+    def test_require_complete_evidence(self):
+        self.assertTrue(self.ready())
+        for i in range(len(self.rows)):
+            self.assertFalse(campaign_ready([self.world],[self.content],self.rows[:i]+self.rows[i+1:],16))
+        for count in (None,0,15,17,False):
+            self.assertFalse(campaign_ready([self.world],[self.content],self.rows,count))
+
+    def test_reject_occupied_or_wrong_map(self):
+        for k,v in dict(local=1,net=0,players=1,limit=2,identities=1,world='menumap',loading=1,streaming=0).items():
+            self.assertFalse(campaign_ready([self.world,dict(self.world,**{k:v})],[self.content],self.rows,16))
+        self.rows[-1]['count']=1
+        self.assertFalse(self.ready())
+
+    def test_reject_partial_or_pending_install(self):
+        for k,v in dict(InstalledContent=2,RejectedContent=1,ContentPackages=20,NamedDLCCompatibilityBundles=20,
+                        bDlcOfferEnumInstallPending=True,bDlcEnumOutstanding=True).items():
+            self.assertFalse(campaign_ready([self.world],[self.content,dict(self.content,**{k:v})],self.rows,16))
+        self.rows[0]['live']['needs_pack']=True
+        self.assertFalse(self.ready())
+
+    def test_reject_partial_or_premature_readback(self):
+        for key,value in dict(sets=15,progress=0,mode=1,journal_matches=False,t=53).items():
+            rows=self.rows.copy()
+            rows[2]=dict(rows[2],**{key:value})
+            self.assertFalse(campaign_ready([self.world],[self.content],rows,16))
+        self.rows[0]['live']['playback']=0
+        self.assertFalse(self.ready())
 
 
 class DiscoveryEvidence(unittest.TestCase):
@@ -45,6 +92,50 @@ class DiscoveryEvidence(unittest.TestCase):
 MENU = "[0008.31] Log: Bringing World menumap.TheWorld up for play (30)\n"
 MAP = "[0020.02] Log: Bringing World Interlude_P.TheWorld up for play (30)\n"
 LOGIN = "WillowGame.WillowCoopGameInfo:PostLogin"
+
+
+class MenuEvidence(unittest.TestCase):
+    def setUp(self):
+        self.first = dict(event='Engine.PlayerController:PlayerTick', world='MenuMap',
+                          level=None, wall=12.0, seconds=0, net=0, local=1, loading=0)
+        self.last = dict(self.first, wall=13.0, level='menumap', event='Engine.GameInfo:Timer')
+        self.rows = [self.first, self.last]
+
+    def test_title_can_pause_game_clock(self):
+        prelude = [dict(event='init'), dict(event='registration_error'), dict(event='ready'),
+                   dict(self.first, wall=11.0, local=0)]
+        self.assertTrue(menu_observed(MENU, prelude + self.rows))
+
+    def test_no_server_or_transition(self):
+        for log in ('', MAP, MAP + MENU, MENU + MAP, MENU + MENU,
+                    'Log: Command line: server Interlude_P\n' + MENU,
+                    'Log: Command line: -NoLauncher -server\n' + MENU,
+                    MENU + 'Log: ServerTravel\n'):
+            self.assertFalse(menu_observed(log, self.rows))
+        for row in (dict(event='server_travel_requested'), dict(self.first, net=1),
+                    dict(self.first, net=2), dict(self.first, net=3)):
+            self.assertFalse(menu_observed(MENU, [row] + self.rows))
+
+    def test_crash_overrides_menu(self):
+        for error in ('appShutdownAfterError', 'Fatal error!', 'Critical: failure',
+                      'Assertion failed', 'Unhandled exception'):
+            self.assertFalse(menu_observed(MENU + error, self.rows))
+
+    def test_invalid_or_short_clock(self):
+        for wall in (None, False, '15', float('nan'), float('inf'), -1, 11, 12, 12.99):
+            self.assertFalse(menu_observed(MENU, [self.first, dict(self.last, wall=wall)]))
+
+    def test_only_final_continuous_segment_counts(self):
+        for change in (dict(local=0), dict(local=2), dict(local=True), dict(net=False),
+                       dict(loading=1), dict(world='Loader'), dict(level='Interlude_P')):
+            interrupted = dict(self.first, wall=12.5, **change)
+            self.assertFalse(menu_observed(MENU, [self.first, interrupted, self.last]))
+            self.assertFalse(menu_observed(MENU, self.rows + [dict(interrupted, wall=14)]))
+
+    def test_no_spurious_observations(self):
+        for rows in ([], [self.first], [None], [self.first, dict(event='ready')],
+                     [dict(r, event='Engine.GameInfo:InitGame') for r in self.rows]):
+            self.assertFalse(menu_observed(MENU, rows))
 
 
 def sample(seconds, **updates):

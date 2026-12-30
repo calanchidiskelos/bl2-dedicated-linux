@@ -1,8 +1,24 @@
 # BL2 Dedicated Linux
 
+## Ingresso LAN con campagna e DLC
+
+La [verifica a server vuoto](PROVA-CAMPAGNA.md) ha confermato 36 contenuti accettati, UVHM OP 0 e 16 stati di missione con i relativi obiettivi. Per provare l'ingresso di un singolo PC autorizzato usare l'opzione specifica `--campaign-guest`. La vecchia opzione `--guest` da sola rimane incompatibile con la diagnostica DLC.
+
+```bash
+python3 -B -I lab.py ../phase2b steam-travel --map Glacial_P --discover --broadcast \
+  --dlc-trace --refresh-before-travel --init-compatibility \
+  --reference-save "$SAVE" --world-seed --campaign-guest
+```
+
+`SAVE` indica il percorso privato di Save0001.sav. Il laboratorio legge e verifica il file prima di avviare il gioco. Con un ospite trasmette al motore solo modalità, livello di riferimento e diario delle missioni supportate. Il prefisso vuoto resta privo del salvataggio host. Il server imposta UVHM e lascia al motore il calcolo del livello dei nemici. I nuovi progressi non vengono salvati dal prototipo.
+
+Il canale dedicato al PC si apre dopo due letture concordi del diario, la conferma di 36 voci accettate e 21 pacchetti di compatibilità, la verifica della LAN e l'assenza di controller o personaggi locali. Attendere `link=ready`. Avviare BL2 normalmente sul PC, attendere SHiFT, selezionare LAN, avviare il client PowerShell già configurato e poi una sola ricerca. Usare un personaggio di prova. Il limite complessivo del laboratorio con ospite è di 795 secondi dal lancio di Steam, inclusi caricamento e ricerca. Terminare la partita prima della scadenza.
+
+La presenza della lobby e il traffico UDP non dimostrano l'ingresso. Verificare `PostLogin`, il conteggio dei giocatori, l'avanzamento del tempo e lo stato del diario dopo l'ingresso. I controlli successivi leggono il mondo senza applicare di nuovo il salvataggio. I file generati nelle cartelle di prova sono privati e vanno esclusi da Git.
+
 Laboratorio sperimentale per verificare se la versione Windows di Borderlands 2 può ospitare un client originale su Ubuntu, senza GPU dedicata e senza giocatore locale. Il progetto usa Steam e Proton. Lo sviluppo di un eseguibile Linux nativo è fuori dalla prova iniziale.
 
-**Sessione visibile dal client Windows, ingresso ancora bloccato.** Il passaggio dal menu a Windshear Waste con `ServerTravel` ha avviato `Glacial_P` con `NetMode=1`, zero giocatori locali e limite di un ospite. Il client originale ha trovato la partita LAN con 0/1 giocatori, poi ha visualizzato `dlgDlcCompatMismatch` al tentativo di ingresso. Il laboratorio funziona separatamente da [BL2 Mod Server](https://github.com/calanchidiskelos/bl2-mod).
+**Ultimo test Windows prima della correzione DLC.** Il passaggio dal menu a Windshear Waste con `ServerTravel` ha avviato `Glacial_P` con `NetMode=1`, zero giocatori locali e limite di un ospite. Il client originale ha trovato la partita LAN con 0/1 giocatori, poi ha visualizzato `dlgDlcCompatMismatch` al tentativo di ingresso. Il laboratorio funziona separatamente da [BL2 Mod Server](https://github.com/calanchidiskelos/bl2-mod).
 
 ## Prime osservazioni
 
@@ -45,7 +61,7 @@ Il laboratorio presuppone un’installazione **privata e inattiva** della fase 2
 | `steam-watch` | Stesso percorso con osservazione UnrealSDK |
 | `steam-travel` | Avvio dal menu, una richiesta di cambio mappa solo in modalità dedicata senza giocatori |
 
-Il processo ha un limite di 145 secondi senza Steam e 250 secondi con Steam, esteso a 860 secondi solo con `--guest`. La rete contiene solo il loopback privato. Il profilo con Steam usa al massimo 2 vCPU e 4 GiB di memoria, senza swap per il gruppo. I limiti di prova non indicano la capacità in partita.
+Il limite esterno è di 145 secondi senza Steam, 250 con Steam, 330 con controllo manuale del menu e 860 con ospite, inclusa la chiusura. La rete contiene solo il loopback privato. Il profilo con Steam usa al massimo 2 vCPU e 4 GiB di memoria, senza swap per il gruppo. I limiti di prova non indicano la capacità in partita.
 
 Il gioco è montato in sola lettura. Ogni avvio con Steam usa un nuovo prefisso Proton nella cartella locale `trial-*`. Le cartelle di prova rimangono disponibili localmente per le diagnosi. **Steam può aggiornare cache e impostazioni della propria home privata.** Non usare la home Steam del desktop, non avviare sessioni concorrenti e non pubblicare l’ambiente di prova.
 
@@ -141,7 +157,7 @@ Il primo controllo senza ospite ha trovato 21 voci di compatibilità e 15 voci n
 
 Durante il secondo ingresso il controllo precedente all'apertura del canale confermava 21 voci di compatibilità rilevate, 2 contenuti installati e 34 rifiutati. Entrambe le prove si sono chiuse con codice 5 e Steam è uscito con codice 0. Le stesse quantità di pacchetti non dimostrano che i messaggi fossero identici. Non ne vengono conservati i contenuti.
 
-Il risultato ripetibile è la visibilità della partita LAN dal menu del client originale. L'ingresso effettivo e la giocabilità rimangono da dimostrare. Il prossimo confronto utile è fra il normale avvio al menu e l'avvio dedicato, a parità di installazione e di modalità offline, limitando la diagnostica allo stato dei pacchetti di compatibilità accettati e alle ragioni dei rifiuti che il gioco espone. L'identità dei file verificati non giustifica di modificare il client o disattivare controlli.
+Le prove successive hanno confrontato [l'inizializzazione al menu](CONFRONTO-DLC.md) e [l'avvio dedicato con compatibilità esplicita](PROVA-CAMPAGNA.md).
 
 ## Prova storica con indirizzo all'avvio
 

@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile, re, os, hashlib, json
 
-def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False):
+def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None):
     os.umask(0o077)
     home=base/'home'
     need(home.resolve()==home and apps.resolve()==apps,'Private installation is not local')
@@ -25,6 +25,34 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False):
     runtime=Path(tempfile.mkdtemp(prefix='trial-',dir=here))
     print('Local trial folder:',runtime.name,flush=True)
     (runtime/'prefix').mkdir()
+    if reference is not None:
+        need(mode=='steam-travel' and env.get('BL2_INIT_COMPATIBILITY')=='1','Isolated trace required')
+        source=reference.absolute()
+        need(source.name=='Save0001.sav' and source.resolve()==source and source.is_file()
+             and 24<source.stat().st_size<=262168,'Invalid reference')
+        data=source.read_bytes()
+        need(hashlib.sha1(data[20:]).digest()==data[:20],'Damaged save')
+        if env.get('BL2_WORLD_SEED')=='1':
+            from read_wsg import decode_wsg
+            from campaign import world_seed
+            projection=world_seed(decode_wsg(data))
+        if env.get('BL2_CAMPAIGN_GUEST')=='1':
+            need(env.get('BL2_WORLD_SEED')=='1','Missing campaign')
+            env['BL2_MISSION_COUNT']=str(len(projection['missions']))
+        else:
+            old=apps/'compatdata/49520/pfx/drive_c/users/steamuser/Documents/My games/Borderlands 2/WillowGame/SaveData'
+            ids=[d.name for d in old.iterdir() if d.is_dir() and not d.is_symlink() and re.fullmatch('[0-9]{17}',d.name)]
+            need(len(ids)==1,'Expected one previous private profile')
+            copy=runtime/'seed'/ids[0]/source.name
+            copy.parent.mkdir(parents=True,mode=0o700)
+            with copy.open('xb') as f:f.write(data)
+            bind(runtime/'seed','/run/bl2-seed')
+    if mode=='steam-menu' and env.get('BL2_MENU_VIEW')=='1':
+        (runtime/'view').mkdir(mode=0o700)
+        cmd+=['--bind',str(runtime/'view'),'/run/bl2-view']
+        bind(base/'ctrl/usr/bin/xdotool','/opt/menu/xdotool')
+        bind(base/'ctrl/usr/lib/x86_64-linux-gnu/libxdo.so.3','/opt/menu/lib/libxdo.so.3')
+        bind(here/'menu_view.py','/menu_view.py')
     # The private Steam cache and settings remain writable. Mask the game's
     # previous prefix, SDK, monitor and cached application data.
     folder=Path('/home/bl2/.steam/debian-installation/steamapps')
@@ -65,7 +93,7 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False):
             data=data.replace(b'[Core.System]',b'[Core.System]\r\n-Suppress=DevNet')
         (runtime/'map.ini').write_bytes(data)
         bind(runtime/'map.ini',mount/config)
-    if mode in ('steam-watch','steam-travel'):
+    if mode in ('steam-watch','steam-travel','steam-menu'):
         plugins=runtime/'Plugins'
         observer=runtime/'observer'
         plugins.mkdir()
@@ -83,14 +111,26 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False):
                  'Unexpected SDK file')
             bind(src,mount/win/name)
         sensor=here/'sensor.py'
-        if mode=='steam-travel':
+        if mode in ('steam-travel','steam-menu'):
             source=sensor.read_text()
+            if env.get('BL2_DLC_TRACE')=='1':
+                before=env.get('BL2_BEFORE_TRAVEL')=='1'
+                compatibility=env.get('BL2_INIT_COMPATIBILITY')=='1'
+                source=(here/'dlc_trace.py').read_text()+'\n'+source.replace(
+                    'TRACE = None', f"TRACE = DlcTrace(DEST.with_name('dlc.jsonl'), hooks, before={before}, compatibility={compatibility})")
+                source=(here/'init_watch.py').read_text()+'\n'+source.replace(
+                    'INIT_WATCH = None', "INIT_WATCH = InitWatch(DEST.with_name('startup.jsonl'), unrealsdk)")
+                if env.get('BL2_WORLD_SEED')=='1':
+                    source=(here/'world_seed.py').read_text()+'\n'+source.replace(
+                        'WORLD_SEED = None', 'WORLD_SEED = WorldSeed(unrealsdk, INIT_WATCH, '+repr(projection)+')')
             if env.get('BL2_DISCOVERY')=='1':
                 refresh=env.get('BL2_REFRESH_CONTENT')=='1'
                 source=(here/'discovery.py').read_text()+'\n'+source.replace(
                     'LAN = None', f"LAN = LanSession(unrealsdk, TRAVEL_TARGET, DEST.with_name('lan.jsonl'), refresh={refresh})")
             sensor=runtime/'travel.py'
-            sensor.write_text(source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL'])))
+            if mode=='steam-travel':
+                source=source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL']))
+            sensor.write_text(source)
         bind(sensor,mount/'sdk_mods/__main__.py')
         settings=runtime/'options.py'
         settings.write_text((here/'options.py').read_text()+"\nif user_settings: user_settings['WINEDLLOVERRIDES']='ddraw=n,b'\n")

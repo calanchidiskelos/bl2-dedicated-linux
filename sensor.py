@@ -12,6 +12,9 @@ events=set()
 MAX_ROWS=1024
 TRAVEL_TARGET = None
 LAN = None
+TRACE = None
+INIT_WATCH = None
+WORLD_SEED = None
 travel_attempted=False
 LIFECYCLE=('PreLogin','Login','PostLogin','Logout','RestartPlayer')
 
@@ -49,13 +52,24 @@ def sample(obj,event,args=None):
           players=read(lambda:int(world.Game.NumPlayers)),
           limit=read(lambda:int(world.Game.MaxPlayers)),
           identities=read(lambda:len(world.GRI.PRIArray)),**extra)
-    if LAN is not None and event.endswith(':Timer'):
+    if TRACE is not None and engine is not None:
+        read(lambda:TRACE.poll(world,engine,event))
+    if INIT_WATCH is not None and engine is not None:
+        try:
+            INIT_WATCH.poll(world,engine)
+        except Exception as exc:
+            INIT_WATCH.log(failure=type(exc).__name__)
+    if WORLD_SEED is not None and event.endswith(':Timer'):
+        WORLD_SEED.poll(world,engine)
+    if LAN is not None and event.endswith(':Timer') and (WORLD_SEED is None or WORLD_SEED.verified):
         LAN.observe(world,engine)
     if (TRAVEL_TARGET is not None and not travel_attempted
             and event.endswith((':StartMatch', ':Timer', ':Tick'))
             and str(world._path_name()).split('.')[0].lower()=='menumap'
             and int(world.NetMode)==1 and len(engine.GamePlayers)==0
             and int(world.Game.NumPlayers)==0 and int(world.Game.MaxPlayers)==1):
+        if TRACE is not None and not TRACE.travel_ready(world,engine):
+            return
         travel_attempted=True
         write(event='server_travel_requested')
         try:

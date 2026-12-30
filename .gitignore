@@ -2,6 +2,7 @@
 *
 !/.gitignore
 !/README.md
+!/CONFRONTO-DLC.md
 !/lab.py
 !/inside.py
 !/observe.py
@@ -13,6 +14,16 @@
 !/test_evidence.py
 !/test_sensor.py
 !/discovery.py
+!/dlc_trace.py
+!/init_watch.py
+!/test_reference.py
+!/campaign.py
+!/read_wsg.py
+!/lzo1x.py
+!/world_seed.py
+!/PROVA-CAMPAGNA.md
+!/menu_view.py
+!/test_dlc_trace.py
 !/broadcast.py
 !/test_discovery.py
 !/test_broadcast.py

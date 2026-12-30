@@ -6,7 +6,7 @@ import subprocess as sp
 import time
 
 def declarations():
-    return ('check','server','lan','steam-lan','steam-map','steam-watch','steam-travel')
+    return ('check','server','lan','steam-lan','steam-map','steam-watch','steam-travel','steam-menu')
 
 def local_ports():
     # This /proc was mounted inside the new PID and network namespaces.

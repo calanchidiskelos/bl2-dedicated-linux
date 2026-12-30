@@ -28,7 +28,16 @@ need(all('ro' in line.split()[5].split(',') for line in Path('/proc/self/mountin
 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as t:
     t.bind(('127.0.0.1',0))
     need(t.getsockname()[0]=='127.0.0.1','no loopback')
-watch=mode in ('steam-watch','steam-travel')
+watch=mode in ('steam-watch','steam-travel','steam-menu')
+need((os.environ.get('BL2_LAB_MENU')=='1')==(mode=='steam-menu'),'Unexpected menu flag')
+if os.environ.get('BL2_CAMPAIGN_GUEST')=='1':
+    need(mode=='steam-travel' and os.environ.get('BL2_LAB_LEVEL')=='Glacial_P'
+         and Path('/run/bl2-peer').is_dir() and not Path('/run/bl2-seed').exists()
+         and all(os.environ.get(key)=='1' for key in ('BL2_PRIVATE_BROADCAST','BL2_DISCOVERY',
+                 'BL2_DLC_TRACE','BL2_WORLD_SEED','BL2_BEFORE_TRAVEL','BL2_INIT_COMPATIBILITY'))
+         and 'BL2_REFRESH_CONTENT' not in os.environ,'Incomplete campaign isolation')
+elif os.environ.get('BL2_DLC_TRACE')=='1':
+    need(not Path('/run/bl2-peer').exists(),'No peer during standalone DLC diagnostics')
 emit(isolated=True,network='lo',game='read only',gpu=False,steam_client=steam,gameplay_mods=False,observer=watch,travel=mode=='steam-travel')
 sp.run(['ldconfig','-X','-C','/run/ld.so.cache'],check=True)
 if steam:

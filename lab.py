@@ -16,18 +16,41 @@ def main():
     from observe import declarations
     cli.add_argument('mode', choices=declarations())
     cli.add_argument('--guest',action='store_true',help='Allow one private, timed SSH client only after a dedicated map is confirmed')
+    cli.add_argument('--campaign-guest',action='store_true',help='Admit one LAN client after the projected campaign and compatibility checks')
     cli.add_argument('--lan-ip',action='store_true',help='Trial using the shipping IP driver in the private LAN only')
     cli.add_argument('--discover',action='store_true',help='Observe session and request an isolated one-slot LAN announcement')
     cli.add_argument('--broadcast',action='store_true',help='Support limited broadcasts in a new loopback-only network inside the lab')
     cli.add_argument('--refresh-content',action='store_true',help='Request one ordinary DLC refresh on an empty offline server')
+    cli.add_argument('--dlc-trace',action='store_true',help='Observe the active DLC manager on the game thread, offline only')
+    cli.add_argument('--menu-view',action='store_true',help='Allow manual observation and dismissal of informational dialogs on private BL2 only')
+    cli.add_argument('--refresh-before-travel',action='store_true',help='Offline dedicated comparison only. Refresh once in MenuMap, then wait before travel')
+    cli.add_argument('--init-compatibility',action='store_true',help='Request compatibility bundles with RefreshDLC(True, False) on the offline server')
+    cli.add_argument('--reference-save',type=Path,help='Stage one PC Save0001.sav in a fresh offline test prefix only')
+    cli.add_argument('--world-seed',action='store_true',help='Test a one-time application of the reference campaign in the empty offline world')
     cli.add_argument('--map', dest='target', choices=['Interlude_P','Glacial_P','SouthernShelf_P','Sanctuary_P'], default='Interlude_P')
     opt = cli.parse_args()
     steam = opt.mode.startswith('steam-')
+    if opt.campaign_guest:
+        need(opt.mode=='steam-travel' and opt.target=='Glacial_P' and opt.discover and opt.broadcast
+             and opt.dlc_trace and opt.refresh_before_travel and opt.init_compatibility
+             and opt.reference_save and opt.world_seed and not opt.lan_ip and not opt.refresh_content,
+             'Campaign guest requires the complete private Glacial_P LAN trial')
+        opt.guest=True
     need(not opt.guest or opt.mode=='steam-travel','A private guest requires steam-travel')
     need(not opt.lan_ip or opt.mode=='steam-travel','LAN IP requires steam-travel')
     need(not opt.discover or opt.mode=='steam-travel','LAN discovery requires steam-travel')
     need(not opt.broadcast or opt.discover,'Private broadcast requires --discover')
     need(not opt.refresh_content or opt.discover,'Content diagnostic requires --discover')
+    need(not opt.dlc_trace or (opt.mode in ('steam-menu','steam-travel') and (not opt.guest or opt.campaign_guest)),
+         'Use the explicit campaign mode to admit a guest during DLC checks')
+    need(opt.mode!='steam-menu' or opt.target=='Interlude_P','Menu trial does not accept a travel target')
+    need(not opt.menu_view or opt.mode=='steam-menu','Window observation is limited to the offline menu')
+    need(not opt.refresh_before_travel or (opt.dlc_trace and opt.discover and not opt.refresh_content),
+         'Use one refresh point and a dedicated trace')
+    need(not opt.init_compatibility or opt.refresh_before_travel,'Compatibility test requires --refresh-before-travel')
+    need(not opt.reference_save or opt.init_compatibility,'Reference requires the isolated compatibility trial')
+    need(not opt.world_seed or (opt.reference_save and opt.target=='Glacial_P'),
+         'World trial requires the Glacial_P reference')
     base = opt.installation.resolve(strict=True)
     apps = base/'home/.steam/debian-installation/steamapps'
     game = apps/'common/Borderlands 2'
@@ -86,13 +109,21 @@ def main():
         LIBGL_ALWAYS_SOFTWARE='true',GALLIUM_DRIVER='llvmpipe',LP_NUM_THREADS='1')
     if steam:
         from platform_lab import with_steam
-        env['BL2_LAB_LEVEL']=opt.target
+        menu=opt.mode=='steam-menu'
+        env['BL2_LAB_LEVEL']='MenuMap' if menu else opt.target
+        if menu:env['BL2_LAB_MENU']='1'
+        if opt.menu_view:env['BL2_MENU_VIEW']='1'
+        if opt.refresh_before_travel:env['BL2_BEFORE_TRAVEL']='1'
+        if opt.init_compatibility:env['BL2_INIT_COMPATIBILITY']='1'
+        if opt.world_seed:env['BL2_WORLD_SEED']='1'
+        if opt.campaign_guest:env['BL2_CAMPAIGN_GUEST']='1'
+        if menu or opt.dlc_trace:env['BL2_DLC_TRACE']='1'
         if opt.discover:env['BL2_DISCOVERY']='1'
         if opt.refresh_content:env['BL2_REFRESH_CONTENT']='1'
         if opt.broadcast:
             env['BL2_PRIVATE_BROADCAST']='1'
             bind(HERE/'broadcast.py','/broadcast.py')
-        with_steam(base,apps,HERE,cmd,env,bind,need,opt.mode,opt.lan_ip)
+        with_steam(base,apps,HERE,cmd,env,bind,need,opt.mode,opt.lan_ip,opt.reference_save)
         if opt.guest:
             peer=HERE/'peer-runtime'
             peer.mkdir(mode=0o700,exist_ok=True)
@@ -113,7 +144,7 @@ def main():
     run=['/usr/bin/systemd-run','--user','--scope','--unit=bl2-dedicated-lab',
          '--property=CPUQuota='+('200%' if steam else '100%'),'--property=CPUWeight=10','--property=IOWeight=10',
          '--property=MemoryMax='+('4096M' if steam else '2048M'),'--property=MemorySwapMax=0','--property=TasksMax=720',
-         '/usr/bin/timeout','--kill-after=4s','860s' if opt.guest else '250s' if steam else '145s',*cmd]
+         '/usr/bin/timeout','--kill-after=4s','860s' if opt.guest else '330s' if opt.menu_view else '250s' if steam else '145s',*cmd]
     return subprocess.run(run,stdin=subprocess.DEVNULL).returncode
 if __name__=='__main__':
     sys.path.insert(0,str(HERE))

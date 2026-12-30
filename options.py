@@ -5,6 +5,11 @@ if (os.environ.get('SteamGameId')=='49520' or os.environ.get('SteamAppId')=='495
     allowed=('Interlude_P','Glacial_P','SouthernShelf_P','Sanctuary_P')
     urls=[x+'?dedicated=true?bIsLanMatch=true?MaxPlayers=1' for x in allowed]
     request=next((x for x in sys.argv if x in urls),None)
+    if '-BL2LabMenu' in sys.argv and 'server' not in sys.argv and not request:
+        index=next(i for i,v in enumerate(sys.argv) if v.replace('\\','/').lower().endswith('/launcher.exe'))
+        sys.argv[index+1:]=['-NoLauncher','-log','-forcelogflush','-NoStartupMovies','-Windowed','-ResX=640','-ResY=360']
+        user_settings['WINEDEBUG']='-all,err+all,+debugstr'
+        user_settings['PROTON_USE_WINED3D']='1'
     if 'server' in sys.argv and request:
         # Steam prepends its game arguments to the private saved launch options.
         index=next(i for i,v in enumerate(sys.argv) if v.replace('\\','/').lower().endswith('/launcher.exe'))
