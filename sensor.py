@@ -1,4 +1,4 @@
-"""Read-only UnrealSDK observation on the game thread. No gameplay or login changes."""
+"""Observe only, except for one normal menu-to-map request in steam-travel."""
 import time
 import json
 from pathlib import Path
@@ -9,10 +9,14 @@ DEST=Path(__file__).absolute().with_name('world.jsonl')
 count=0
 last=-100.
 events=set()
+MAX_ROWS=640
+TRAVEL_TARGET = None
+travel_attempted=False
+LIFECYCLE=('PreLogin','Login','PostLogin','Logout','RestartPlayer')
 
 def write(**fields):
     global count
-    if count>=160:return
+    if count>=MAX_ROWS:return
     fields['wall']=round(time.monotonic(),3)
     with DEST.open('a',encoding='utf-8') as fp:
         fp.write(json.dumps(fields,sort_keys=True)+'\n')
@@ -22,47 +26,73 @@ def read(getter):
     try:return getter()
     except Exception:return None
 
-def sample(obj,event):
+def sample(obj,event,args=None):
+    global travel_attempted
     world=read(lambda:obj.WorldInfo)
     if world is None:return
     engine=read(lambda:unrealsdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0"))
+    extra={}
+    if event.endswith(':PreLogin') and not event.startswith('begin/'):
+        # Never record URL, identity, login arguments or error text.
+        extra['prelogin_error']=read(lambda:bool(args.ErrorMessage))
+        extra['prelogin_code']=read(lambda:bool(args.FailCode))
     write(event=event,
           world=read(lambda:str(world._path_name()).split('.')[0][:48]),
           level=read(lambda:str(world.CommittedPersistentLevel._path_name()).split('.')[0][:48]),
           seconds=read(lambda:round(float(world.TimeSeconds),3)),
+          loading=read(lambda:len(world.PreparingLevelNames)),
+          streaming=read(lambda:len(world.StreamingLevels)),
           net=read(lambda:int(world.NetMode)),
           local=read(lambda:len(engine.GamePlayers)),
           game=read(lambda:str(world.Game.Class.Name)[:64]),
           players=read(lambda:int(world.Game.NumPlayers)),
           limit=read(lambda:int(world.Game.MaxPlayers)),
-          identities=read(lambda:len(world.GRI.PRIArray)))
+          identities=read(lambda:len(world.GRI.PRIArray)),**extra)
+    if (TRAVEL_TARGET is not None and not travel_attempted
+            and event.endswith((':StartMatch', ':Timer', ':Tick'))
+            and str(world._path_name()).split('.')[0].lower()=='menumap'
+            and int(world.NetMode)==1 and len(engine.GamePlayers)==0
+            and int(world.Game.NumPlayers)==0 and int(world.Game.MaxPlayers)==1):
+        travel_attempted=True
+        write(event='server_travel_requested')
+        try:
+            world.ServerTravel(TRAVEL_TARGET+'?dedicated=true?bIsLanMatch=true?MaxPlayers=1',True,False)
+            write(event='server_travel_returned')
+        except Exception as exc:
+            write(event='server_travel_failed',kind=type(exc).__name__)
 
 def callback_for(event):
     def on_event(obj,args,ret,func):
         global last
-        if count>=160:return
+        if count>=MAX_ROWS:return
         now=time.monotonic()
-        if event in events and now-last<3 and not event.endswith((':PostLogin',':Logout')):return
+        interval = 0.7 if count<45 else 2.5
+        if event in events and now-last<interval and event.rsplit(':',1)[-1] not in LIFECYCLE:return
         events.add(event)
         last=now
-        try:sample(obj,event)
+        try:sample(obj,event,args)
         except Exception:pass
     return on_event
 
 write(event='init')
 targets={
-    'Engine.GameInfo':('InitGame','PostBeginPlay','StartMatch','Timer','PostLogin','Logout'),
+    'Engine.GameInfo':('InitGame','PostBeginPlay','StartMatch','Timer','PostLogin','Logout','PostCommitMapChange','PreCommitMapChange','Tick'),
     'Engine.WorldInfo':('PostBeginPlay','Timer'),
     'Engine.GameReplicationInfo':('PostBeginPlay','Timer'),
     'WillowGame.WillowGameReplicationInfo':('Timer',),
-    'WillowGame.WillowCoopGameInfo':('InitGame','PostBeginPlay','StartMatch','PostLogin','Timer','Logout'),
-    'WillowGame.WillowGameInfo':('InitGame','PostBeginPlay','StartMatch','Timer'),
+    'WillowGame.WillowGameInfo':('InitGame','PostBeginPlay','StartMatch','Timer','Tick','PostCommitMapChange','PreCommitMapChange','CheckMapChangeConditions'),
     'Engine.PlayerController':('PlayerTick',),
-    'Engine.Actor':('PostBeginPlay',),
+    'Engine.Actor':('PostBeginPlay','Timer'),
+    'WillowGame.WillowCoopGameInfo':('InitGame','PostBeginPlay','StartMatch','PostLogin','Timer','Logout','Tick','PostCommitMapChange'),
 }
 for cls,methods in targets.items():
+    if cls.endswith('GameInfo'):
+        methods=tuple(dict.fromkeys(methods+LIFECYCLE))
     for method in methods:
         event=cls+':'+method
+        if method in LIFECYCLE:
+            try: hooks.add_hook(event,hooks.Type.PRE,'bl2_lab.before',callback_for('begin/'+event))
+            except Exception:write(event='registration_error')
         try: hooks.add_hook(event,hooks.Type.POST,'bl2_lab.reader',callback_for(event))
         except Exception:write(event='registration_error')
 write(event='ready')

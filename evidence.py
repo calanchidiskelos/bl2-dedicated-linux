@@ -6,11 +6,23 @@ WORLD = re.compile(r'^(?:\[\s*\d+(?:\.\d+)?\]\s*)?Log:\s+Bringing World '
                    r'([a-z0-9_]+)\.TheWorld up for play\b', re.I | re.M)
 
 
-def assess(log, records, udp_seconds):
+def exit_status(result, guest_required):
+    """Keep the original BL2/Steam lifecycle separate from the test result."""
+    if not result['dedicated']:
+        return 3
+    if guest_required and not result['one_peer']:
+        return 5
+    return 0
+
+
+def assess(log, records, udp_seconds, target='Interlude_P'):
     worlds = WORLD.findall(log)
     world = worlds[-1].lower() if worlds else None
     status = dict(world=world, dedicated=False, one_peer=False)
-    if world != 'interlude_p' or not math.isfinite(udp_seconds) or udp_seconds < 10:
+    target=target.lower()
+    if (target not in ('interlude_p','glacial_p','southernshelf_p','sanctuary_p')
+            or world not in (target,'loader') or 'shutdownaftererror' in log.lower()
+            or not math.isfinite(udp_seconds) or udp_seconds < 10):
         return status
 
     # Restrict evidence to the final segment of this map. Stale sessions must not
@@ -22,7 +34,15 @@ def assess(log, records, udp_seconds):
             return status
         if row.get('event') in ('init', 'ready', 'registration_error'):
             continue
-        if str(row.get('world')).lower() != world or str(row.get('level')).lower() != world:
+        # With ServerTravel the package itself is the current world. BL2
+        # leaves CommittedPersistentLevel unset outside the Loader route.
+        # Only accept a direct world with explicit live streaming evidence.
+        direct = (world == target and 'level' in row and row['level'] is None
+                  and type(row.get('streaming')) is int and row['streaming'] > 0
+                  and row.get('loading') == 0)
+        if (str(row.get('world')).lower() != world
+                or not (str(row.get('level')).lower() == target or direct)
+                or row.get('loading',0) != 0):
             times.clear()
             empty = joined = False
             continue

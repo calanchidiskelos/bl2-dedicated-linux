@@ -15,8 +15,13 @@ def main():
     cli.add_argument('installation', type=Path, help='Directory containing home, session and os of the private BL2 lab')
     from observe import declarations
     cli.add_argument('mode', choices=declarations())
+    cli.add_argument('--guest',action='store_true',help='Allow one private, timed SSH client only after a dedicated map is confirmed')
+    cli.add_argument('--lan-ip',action='store_true',help='Trial using the shipping IP driver in the private LAN only')
+    cli.add_argument('--map', dest='target', choices=['Interlude_P','Glacial_P','SouthernShelf_P','Sanctuary_P'], default='Interlude_P')
     opt = cli.parse_args()
     steam = opt.mode.startswith('steam-')
+    need(not opt.guest or opt.mode=='steam-travel','A private guest requires steam-travel')
+    need(not opt.lan_ip or opt.mode=='steam-travel','LAN IP requires steam-travel')
     base = opt.installation.resolve(strict=True)
     apps = base/'home/.steam/debian-installation/steamapps'
     game = apps/'common/Borderlands 2'
@@ -25,7 +30,8 @@ def main():
     need(os.geteuid()==1000 and not os.geteuid()==0, 'Expected unprivileged user 1000 in this lab')
     need(exe.resolve()==exe and hashlib.sha256(exe.read_bytes()).hexdigest()==EXE_SHA, 'Unexpected game executable')
     need(re.search(r'"buildid"\s+"9218157"',(apps/'appmanifest_49520.acf').read_text()),'Unexpected Steam build')
-    need((game/'WillowGame/CookedPCConsole/Interlude_P.upk').is_file(), 'Missing map')
+    need(steam or opt.target=='Interlude_P','Only Steam trials accept a custom map')
+    need((game/'WillowGame/CookedPCConsole'/(opt.target+'.upk')).is_file(), 'Missing map')
     need((proton/'bin/wine').is_file() and (base/'os/usr/lib/i386-linux-gnu/ld-linux.so.2').is_file(), 'Missing Proton or i386 runtime')
     need(int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text())[1])>=4500*1024, 'Defer while VM memory is low')
     need((HERE/'inside.py').is_file(), 'Incomplete probe')
@@ -74,7 +80,16 @@ def main():
         LIBGL_ALWAYS_SOFTWARE='true',GALLIUM_DRIVER='llvmpipe',LP_NUM_THREADS='1')
     if steam:
         from platform_lab import with_steam
-        with_steam(base,apps,HERE,cmd,env,bind,need,opt.mode=='steam-watch')
+        env['BL2_LAB_LEVEL']=opt.target
+        with_steam(base,apps,HERE,cmd,env,bind,need,opt.mode,opt.lan_ip)
+        if opt.guest:
+            peer=HERE/'peer-runtime'
+            peer.mkdir(mode=0o700,exist_ok=True)
+            need(peer.resolve()==peer and peer.stat().st_uid==os.getuid()
+                 and peer.stat().st_mode & 0o777==0o700 and not any(peer.iterdir()),
+                 'Private socket directory must be empty and user-only')
+            cmd+=['--bind',str(peer),'/run/bl2-peer']
+            bind(HERE/'lan_peer.py','/lan_peer.py')
     for k,v in env.items():cmd.extend(['--setenv',k,v])
     cmd.extend(['--chdir','/home/bl2'])
     if steam:cmd+=['/usr/bin/dbus-run-session','--']
@@ -84,7 +99,7 @@ def main():
     run=['/usr/bin/systemd-run','--user','--scope','--unit=bl2-dedicated-lab',
          '--property=CPUQuota='+('200%' if steam else '100%'),'--property=CPUWeight=10','--property=IOWeight=10',
          '--property=MemoryMax='+('4096M' if steam else '2048M'),'--property=MemorySwapMax=0','--property=TasksMax=720',
-         '/usr/bin/timeout','--kill-after=4s','250s' if steam else '145s',*cmd]
+         '/usr/bin/timeout','--kill-after=4s','860s' if opt.guest else '250s' if steam else '145s',*cmd]
     return subprocess.run(run,stdin=subprocess.DEVNULL).returncode
 if __name__=='__main__':
     sys.path.insert(0,str(HERE))

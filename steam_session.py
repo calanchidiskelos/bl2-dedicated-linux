@@ -2,7 +2,7 @@
 from pathlib import Path
 import os,json,subprocess as sp,time,stat,socket
 from observe import local_ports
-from evidence import assess
+from evidence import assess,exit_status
 root=Path('/home/bl2/.steam/debian-installation')
 apps=root/'steamapps'
 game=apps/'common/Borderlands 2'
@@ -55,7 +55,8 @@ def observations(path):
     if not path.is_file():
         return []
     try:
-        return [json.loads(line) for line in summary(path).splitlines() if line.strip()]
+        if path.stat().st_size>524288:return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     except ValueError:
         return []
 def run(emit,watch=False):
@@ -72,9 +73,10 @@ def run(emit,watch=False):
         time.sleep(.1)
     if x.poll() is not None or not Path('/tmp/.X11-unix/X71').is_socket():raise SystemExit('No display')
     wm=sp.Popen(['/opt/bl2/usr/bin/openbox','--sm-disable'],env={**os.environ,'XDG_DATA_DIRS':'/opt/bl2/usr/share:/usr/share'},**hidden)
+    target=os.environ['BL2_LAB_LEVEL']
     args=['/usr/games/steam','-offline','-silent','-language','italian','-applaunch','49520','server',
-          'Interlude_P?dedicated=true?bIsLanMatch=true?MaxPlayers=1']
-    emit(requested_offline=True,new_prefix=True,launch='server',requested_map='Interlude_P')
+          target+'?dedicated=true?bIsLanMatch=true?MaxPlayers=1']
+    emit(requested_offline=True,new_prefix=True,launch='server',requested_map=target)
     start=time.monotonic()
     prev=None
     ever=False
@@ -82,10 +84,14 @@ def run(emit,watch=False):
     base=Path('/tmp/steam-49520.log')
     udp_since=None
     s=''
-    udp_seconds=0
+    udp_seconds=peak_udp=0
+    guest=Path('/run/bl2-peer').is_dir()
+    link=None
+    ended=None
+    deadline=start+(795 if guest else 180)
     steam=sp.Popen(args,**hidden)
     try:
-        while time.monotonic()-start<180:
+        while time.monotonic()<deadline:
             now=time.monotonic()
             t=round(now-start,1)
             names=[]
@@ -103,6 +109,19 @@ def run(emit,watch=False):
             elif udp_since is None:
                 udp_since=now
             udp_seconds=now-udp_since if udp_since is not None else 0
+            peak_udp=max(udp_seconds,peak_udp)
+            if guest and link is None and udp_seconds>=10:
+                snap=observations(game/'sdk_mods/world.jsonl')
+                if assess(s,snap,udp_seconds,target)['dedicated']:
+                    from threading import Thread
+                    from lan_peer import listen
+                    emit(dedicated_map=target,server_no_local_player=True)
+                    link=Thread(target=listen,args=(deadline,emit),daemon=True)
+                    link.start()
+            if guest and t>160 and link is None:break
+            if link is not None and not link.is_alive():
+                if ended is None:ended=now
+                if now-ended>=15:break
             if prev!=state:
                 emit(elapsed=t,steam=state[1],launcher=state[2],game=bl2,game_log=bool(logs),log_size=len(s),local_7777=state[-1])
                 prev=state
@@ -112,12 +131,17 @@ def run(emit,watch=False):
             time.sleep(.5)
         proton=summary(base)
         rows=observations(game/'sdk_mods/world.jsonl') if watch else []
-        result=assess(s,rows,udp_seconds)
+        result=assess(s,rows,udp_seconds,target)
         emit(ever_game=ever,observations=len(rows),udp_seconds=round(udp_seconds,1),
+             longest_udp_seconds=round(peak_udp,1),engine_error='ShutdownAfterError' in s,
+             dump_found=bool(logs and any(logs[0].parent.glob('*.dmp'))),
+             fatal_seen='fatal error' in proton.lower(),
              steam_initialized='STEAMWORKS initialized 1' in s,
              proton_log=bool(proton),api_failure_seen='SteamAPI_Init() failed' in proton,
-             server_command_seen='Command line: server Interlude_P?' in s,**result)
+             server_command_seen='Command line: server '+target+'?' in s,**result)
     finally:
+        if guest:
+            Path('/run/bl2-peer/guest.sock').unlink(missing_ok=True)
         shutdown()
         try:steam.wait(timeout=25)
         except sp.TimeoutExpired:
@@ -126,4 +150,4 @@ def run(emit,watch=False):
         else:emit(steam_exit=steam.returncode)
     if steam.returncode!=0:return 4
     if not ever:return 2
-    return 0 if result['dedicated'] else 3
+    return exit_status(result,guest)

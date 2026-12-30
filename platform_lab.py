@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile, re, os, hashlib, json
 
-def with_steam(base,apps,here,cmd,env,bind,need,watch):
+def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False):
     os.umask(0o077)
     home=base/'home'
     need(home.resolve()==home and apps.resolve()==apps,'Private installation is not local')
@@ -45,16 +45,27 @@ def with_steam(base,apps,here,cmd,env,bind,need,watch):
             bind(file,mount/'Binaries/Win32'/file.name)
     cmd+=['--tmpfs',str(folder/'common/Proton 10.0/__pycache__')]
     settings=here/'options.py'
-    if watch:
+    if mode in ('steam-map','steam-watch','steam-travel'):
         # A private copy is mounted over the read-only original for this namespace only.
         config=Path('WillowGame/Config/DefaultEngine.ini')
         data=(original/config).read_bytes()
         need(data.count(b'Map=MenuMap.umap')==2 and data.count(b';LocalOptions=?listen')==1,
              'Unexpected engine defaults')
-        data=data.replace(b'Map=MenuMap.umap',b'Map=Interlude_P.umap')
+        if mode!='steam-travel':
+            data=data.replace(b'Map=MenuMap.umap',b'Map='+env['BL2_LAB_LEVEL'].encode('ascii')+b'.umap')
         data=data.replace(b';LocalOptions=?listen',b'LocalOptions=?dedicated=true?bIsLanMatch=true?MaxPlayers=1')
+        if lan_ip:
+            driver=b'NetworkDevice=OnlineSubsystemSteamworks.IpNetDriverSteamworks'
+            fallback=b'NetworkDevice=IpDrv.TcpNetDriver'
+            need(data.count(driver)==1 and b'Fallback'+fallback in (original/'Engine/Config/BaseEngine.ini').read_bytes(),
+                 'No stock fallback IP driver')
+            data=data.replace(driver,fallback)
+            # Enable connection diagnostics, leaving DevNetTraffic suppressed.
+            need(data.count(b'[Core.System]')==1,'Unknown logging configuration')
+            data=data.replace(b'[Core.System]',b'[Core.System]\r\n-Suppress=DevNet')
         (runtime/'map.ini').write_bytes(data)
         bind(runtime/'map.ini',mount/config)
+    if mode in ('steam-watch','steam-travel'):
         plugins=runtime/'Plugins'
         observer=runtime/'observer'
         plugins.mkdir()
@@ -71,7 +82,12 @@ def with_steam(base,apps,here,cmd,env,bind,need,watch):
             need(src.resolve()==src and hashlib.sha256(src.read_bytes()).hexdigest()==manifest[str(src.relative_to(base))],
                  'Unexpected SDK file')
             bind(src,mount/win/name)
-        bind(here/'sensor.py',mount/'sdk_mods/__main__.py')
+        sensor=here/'sensor.py'
+        if mode=='steam-travel':
+            source=sensor.read_text()
+            sensor=runtime/'travel.py'
+            sensor.write_text(source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL'])))
+        bind(sensor,mount/'sdk_mods/__main__.py')
         settings=runtime/'options.py'
         settings.write_text((here/'options.py').read_text()+"\nif user_settings: user_settings['WINEDLLOVERRIDES']='ddraw=n,b'\n")
     bind(settings,folder/'common/Proton 10.0/user_settings.py')

@@ -22,11 +22,12 @@ need(all('ro' in line.split()[5].split(',') for line in Path('/proc/self/mountin
 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as t:
     t.bind(('127.0.0.1',0))
     need(t.getsockname()[0]=='127.0.0.1','no loopback')
-emit(isolated=True,network='lo',game='read only',gpu=False,steam_client=steam,gameplay_mods=False,observer=mode=='steam-watch')
+watch=mode in ('steam-watch','steam-travel')
+emit(isolated=True,network='lo',game='read only',gpu=False,steam_client=steam,gameplay_mods=False,observer=watch,travel=mode=='steam-travel')
 sp.run(['ldconfig','-X','-C','/run/ld.so.cache'],check=True)
 if steam:
     from steam_session import run
-    sys.exit(run(emit,mode=='steam-watch'))
+    sys.exit(run(emit,watch))
 wine='/proton/bin/wine'
 os.environ.update(LD_LIBRARY_PATH='/proton/lib/x86_64-linux-gnu:/proton/lib/i386-linux-gnu',
      WINEDLLPATH='/proton/lib/vkd3d:/proton/lib/wine', WINEPREFIX='/home/bl2/prefix',

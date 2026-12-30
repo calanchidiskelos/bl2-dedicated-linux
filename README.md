@@ -2,7 +2,7 @@
 
 Laboratorio sperimentale per verificare se la versione Windows di Borderlands 2 può ospitare un client originale su Ubuntu, senza GPU dedicata e senza giocatore locale. Il progetto usa Steam e Proton. Lo sviluppo di un eseguibile Linux nativo è fuori dalla prova iniziale.
 
-**Stato attuale — nessun ingresso confermato.** La prova con il comando `server` ha raggiunto il menu principale. Il laboratorio è separato da [BL2 Mod Server](https://github.com/calanchidiskelos/bl2-mod) e si può usare senza avviarne il Monitor.
+**Mappa avviata senza giocatore locale.** Il passaggio dal menu a Windshear Waste con `ServerTravel` ha avviato `Glacial_P` con `NetMode=1`, zero giocatori locali e limite di un ospite. Il laboratorio funziona separatamente da [BL2 Mod Server](https://github.com/calanchidiskelos/bl2-mod). Una prova con il client originale è necessaria per verificare l’ingresso e il gioco effettivo.
 
 ## Prime osservazioni
 
@@ -14,9 +14,10 @@ Laboratorio sperimentale per verificare se la versione Windows di Borderlands 2 
 | UDP 7777 | Osservata nella rete del laboratorio per almeno 103,4 secondi tra il primo e l’ultimo campione positivo della seconda prova |
 | Mondo registrato dal motore con `-forcelogflush` | `menumap.TheWorld`, nessun ingresso in `Interlude_P` |
 | Secondo avvio dallo stesso client Steam | Steam ha atteso il processo esistente. Nessun secondo client avviato |
-| Host assente, connessione di un ospite, prestazioni in partita | Da verificare |
+| Mappa iniziale forzata in configurazione | Errore durante il caricamento con `Interlude_P` e `Glacial_P`. Riprodotto anche senza UnrealSDK su `Interlude_P` |
+| Cambio mappa dopo l’avvio del menu | Transizione da `menumap` a `ExampleEntry` e poi a `Glacial_P`. Prima prova con UDP 7777 per 113 secondi e orologio di gioco in avanzamento |
 
-I risultati si riferiscono alle prove iniziali. La variante `steam-watch`, le protezioni aggiuntive e il controllo automatico delle evidenze sono stati preparati successivamente. I test sintetici verificano la logica di valutazione. Non sostituiscono un collaudo con il gioco.
+Il primo controllo automatico ha dato esito negativo perché richiedeva sempre `CommittedPersistentLevel`. I campioni registrati mostrano che nel passaggio diretto il mondo stesso è `Glacial_P`, con sette voci di streaming e quel campo nullo. La valutazione ora distingue i due percorsi. I test coprono anche i casi di caricamento incompleto, errore e mondo errato.
 
 ## Test locali
 
@@ -33,26 +34,48 @@ Il laboratorio presuppone un’installazione **privata e inattiva** della fase 2
 
 - `home/.steam/debian-installation/steamapps` contiene il gioco, il manifesto e Proton 10.0. Il profilo di partenza usa `-NoLauncher`.
 - `os/` contiene le librerie e i programmi del laboratorio. `session/` contiene i file utente e il riferimento all’unità transitoria del client privato.
-- Solo per `steam-watch` servono i componenti UnrealSDK già installati e il loro inventario locale `sdk/inventory.json`. La sonda legge gli eventi sul thread di gioco. Le mod della partita precedente restano escluse.
+- Per `steam-watch` e `steam-travel` servono i componenti UnrealSDK già installati e il loro inventario locale `sdk/inventory.json`. La sonda legge gli eventi sul thread di gioco. Le mod della partita precedente restano escluse.
 
 | Modalità di `lab.py` | Scopo |
 | --- | --- |
 | `check` | Verifica isolamento, librerie, display virtuale e prefisso Wine |
 | `server`, `lan` | Prove diagnostiche del processo originale senza client Steam |
 | `steam-lan` | Avvio con Steam offline e gioco senza SDK |
-| `steam-watch` | Esperimento successivo con sonda e impostazioni della mappa applicate in una copia temporanea |
+| `steam-map` | Impostazioni mappa in una copia temporanea senza UnrealSDK |
+| `steam-watch` | Stesso percorso con osservazione UnrealSDK |
+| `steam-travel` | Avvio dal menu, una richiesta di cambio mappa solo in modalità dedicata senza giocatori |
 
-Il processo ha un limite di 145 secondi senza Steam e 250 secondi con Steam. La rete contiene solo il loopback privato. Non è previsto un accesso esterno. Il profilo con Steam usa al massimo 2 vCPU e 4 GiB di memoria, senza swap per il gruppo. Questi valori sono limiti di prova, non stime di capacità per una partita.
+Il processo ha un limite di 145 secondi senza Steam e 250 secondi con Steam, esteso a 860 secondi solo con `--guest`. La rete contiene solo il loopback privato. Il profilo con Steam usa al massimo 2 vCPU e 4 GiB di memoria, senza swap per il gruppo. I limiti di prova non indicano la capacità in partita.
 
 Il gioco è montato in sola lettura. Ogni avvio con Steam usa un nuovo prefisso Proton nella cartella locale `trial-*`. Le cartelle di prova rimangono disponibili localmente per le diagnosi. **Steam può aggiornare cache e impostazioni della propria home privata.** Non usare la home Steam del desktop, non avviare sessioni concorrenti e non pubblicare l’ambiente di prova.
 
 ## Quando considerare riuscita una prova
 
-1. Il log deve mostrare che il mondo più recente avviato dal motore è `Interlude_P`. La richiesta sulla riga di comando e la sola presenza di UDP 7777 non bastano.
+1. Il log deve mostrare la mappa richiesta oppure `Loader` con il giusto livello confermato dalla sonda. Nel primo caso, se il livello persistente è nullo, la sonda deve riconoscere il mondo esatto, lo streaming e l’assenza di cambi in corso.
 2. Servono almeno dieci secondi consecutivi con BL2 e UDP 7777, tempo di gioco crescente, `WillowCoopGameInfo`, `NetMode=1`, zero giocatori locali e limite di un ospite. Occorre osservare il server vuoto.
-3. Il primo ingresso richiede anche `PostLogin` con un giocatore dopo lo stato vuoto. Va verificato dal client originale che il personaggio possa muoversi, uscire e rientrare senza interrompere il mondo. Il laboratorio iniziale è scollegato dalla rete e non implementa ancora il collegamento al secondo PC.
+3. Il primo ingresso richiede anche `PostLogin` con un giocatore dopo lo stato vuoto. Il client originale deve confermare movimento e spari. I contatori di pacchetti da soli non verificano l’ingresso.
 
-Il riepilogo distingue `dedicated` e `one_peer`. Per le modalità Steam il codice di uscita 0 indica evidenza di modalità dedicata, 2 indica mancato avvio del gioco, 3 indica evidenza insufficiente e 4 segnala un problema di chiusura del client. Anche con codice 0 occorre verificare separatamente il risultato del client. `check` restituisce 0 quando il controllo dell’ambiente riesce.
+## Prova controllata
+
+Avviare prima il controllo locale con `python3 -B -I lab.py ../phase2b steam-travel --map Glacial_P`. Soltanto per una sessione autorizzata con un ospite aggiungere `--guest`. In questa modalità, una volta verificato lo stato del mondo, il processo apre un socket Unix nella cartella privata `peer-runtime`. La prova termina alla chiusura del canale o alla scadenza.
+
+Sul PC ospite usare la copia del file `BL2-Client.ps1` preparata per la VPS. Il sorgente contiene il segnaposto `__BL2_HELPER__` che va sostituito in fase di preparazione con il percorso assoluto di `peer_stdio.py`. Il programma accetta `-Login utente@host` e l’eventuale `-Port`. Richiede OpenSSH di Windows, un host già verificato e lo stesso utente non privilegiato del laboratorio. L’autenticazione è gestita da SSH.
+
+Il client associa un solo mittente UDP locale su `127.0.0.1:17777`. Il canale SSH usa lo standard input e lo standard output del solo comando previsto. Il processo isolato scambia i datagrammi unicamente con BL2 su `127.0.0.1:7777` nella propria rete. Non vengono create regole di rete né salvati contenuti dei pacchetti. Il trasporto tramite SSH può introdurre ritardi, quindi il test riguarda la compatibilità. Per l’ingresso si prova l’[indirizzo IP come argomento di avvio](https://www.pcgamingwiki.com/wiki/Borderlands_2), senza garanzie per la modalità dedicata.
+
+Su Windows eseguire il client già configurato dalla prima finestra PowerShell. All’apparire di «Canale pronto», nella seconda finestra con Steam aperto e BL2 chiuso, il comando di prova è
+
+```powershell
+& (Get-ItemPropertyValue 'HKCU:\Software\Valve\Steam' -Name SteamExe) -applaunch 49520 '127.0.0.1:17777?bIsLanMatch=true' -NoLauncher -log -forcelogflush
+```
+
+Il primo tentativo ha scambiato 10 datagrammi dal PC e 101 dal server. Nel secondo tentativo il server ha elaborato `PreLogin` senza completare `Login` o `PostLogin`. Il PC ha segnalato una disconnessione SHiFT. Versione 8639 e changelist 2863302 coincidono nei due registri. La coincidenza non prova la compatibilità dell’intera sessione. La versione aggiornata del client attende fino a 40 secondi in caso di reset UDP locale e permette al gioco di riprendere il dialogo.
+
+L’opzione sperimentale `--lan-ip` è disponibile solo con `steam-travel`. Usa il driver IP di riserva già indicato dalla configurazione di UE3 ed estende la diagnostica `DevNet` nella copia temporanea. Mantiene disabilitato il registro dettagliato del traffico. Trattare tutti i registri grezzi come privati. La sonda riporta esclusivamente se i campi di errore di `PreLogin` risultano valorizzati, quando esposti dall’SDK.
+
+Con il driver IP il terzo tentativo ha raggiunto ancora `PreLogin` con `ErrorMessage` vuoto, senza completare l’ingresso. Il PC ha inviato 11 datagrammi e il server ha risposto con 103. Il cambio di driver non ha risolto l’errore di SHiFT.
+
+Il riepilogo distingue `dedicated` e `one_peer`. Per le modalità Steam il codice di uscita 0 indica che le evidenze richieste sono presenti. Il codice 2 indica mancato avvio del gioco, 3 indica evidenza insufficiente e 4 segnala un problema di chiusura del client. Dopo le prove è stato aggiunto il codice 5 per le sessioni `--guest` che raggiungono la modalità dedicata senza completare l’ingresso di un giocatore. `check` restituisce 0 quando il controllo dell’ambiente riesce.
 
 Il repository contiene soltanto sorgenti del laboratorio, documentazione e test. Nessun eseguibile commerciale, asset, profilo, salvataggio, registro o dato di accesso viene distribuito.
 

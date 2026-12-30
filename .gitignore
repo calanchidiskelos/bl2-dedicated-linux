@@ -11,3 +11,8 @@
 !/steam_session.py
 !/evidence.py
 !/test_evidence.py
+!/test_sensor.py
+!/test_lan_peer.py
+!/lan_peer.py
+!/peer_stdio.py
+!/BL2-Client.ps1

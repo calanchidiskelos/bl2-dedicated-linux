@@ -1,7 +1,7 @@
 """Offline evidence checks using synthetic log lines and game observations."""
 import unittest
 
-from evidence import assess
+from evidence import assess, exit_status
 
 
 MENU = "[0008.31] Log: Bringing World menumap.TheWorld up for play (30)\n"
@@ -34,6 +34,14 @@ class EvidenceTests(unittest.TestCase):
 
     def test_idle_dedicated_at_udp_threshold(self):
         self.check_result(MENU + MAP, idle(), 10.0, "interlude_p", True, False)
+
+    def test_guest_required_prelogin_without_error_is_not_an_entry(self):
+        rows = idle() + [sample(16.0, event='Engine.GameInfo:PreLogin', prelogin_error=False)]
+        result = assess(MAP, rows, 130)
+        self.assertEqual(exit_status(result, True), 5)
+        self.assertEqual(exit_status(result, False), 0)
+        self.assertEqual(exit_status(assess(MENU, rows, 130), True), 3)
+        self.assertEqual(exit_status(assess(MAP, connected(), 130), True), 0)
 
     def test_one_peer_after_empty_server_and_postlogin(self):
         self.check_result(MAP, connected(), 20.0, "interlude_p", True, True)
@@ -85,6 +93,79 @@ class EvidenceTests(unittest.TestCase):
     def test_postlogin_before_empty_state_is_not_a_join(self):
         rows = [sample(0.5, players=1, event=LOGIN)] + idle()
         self.check_result(MAP, rows, 20.0, "interlude_p", True, False)
+
+
+LOADER = "[0025.12] Log: Bringing World Loader.TheWorld up for play (30)\n"
+SHUTDOWN = "[0045.12] Log: appShutdownAfterError\n"
+
+
+def loader_rows(rows, level="Glacial_P"):
+    return [dict(row, world="Loader", level=level) for row in rows]
+
+
+class LoaderEvidenceTests(unittest.TestCase):
+    def check_flags(self, rows, dedicated, one_peer, *, log=LOADER, target="Glacial_P"):
+        result = assess(log, rows, 20.0, target=target)
+        self.assertIs(result["dedicated"], dedicated)
+        self.assertIs(result["one_peer"], one_peer)
+
+    def test_committed_target_after_loader_initialization(self):
+        start = sample(0.5, world="Loader", level=None)
+        self.check_flags([start] + loader_rows(connected()), True, True, log=MENU + LOADER)
+
+    def test_default_target_can_load_under_loader(self):
+        result = assess(LOADER, loader_rows(idle(), "Interlude_P"), 20.0)
+        self.assertIs(result["dedicated"], True)
+        self.assertIs(result["one_peer"], False)
+
+    def test_loader_without_a_committed_map(self):
+        for rows in ([], loader_rows(connected(), None), loader_rows(connected(), "Loader")):
+            with self.subTest(rows=rows):
+                self.check_flags(rows, False, False)
+
+    def test_placeholders_cannot_be_targets(self):
+        for target in ("Loader", "MenuMap"):
+            with self.subTest(target=target):
+                self.check_flags(loader_rows(connected(), target), False, False, target=target)
+
+    def test_loader_requires_matching_world_level_and_netmode(self):
+        for changes in ({"world": "MenuMap"}, {"level": "Interlude_P"}, {"net": 2}):
+            with self.subTest(changes=changes):
+                rows = [dict(row, **changes) for row in loader_rows(connected())]
+                self.check_flags(rows, False, False)
+
+    def test_pending_level_at_end_invalidates_earlier_play(self):
+        final = sample(17.0, world="Loader", level=None)
+        self.check_flags(loader_rows(connected()) + [final], False, False)
+
+    def test_map_change_in_progress_cannot_confirm_play(self):
+        rows = loader_rows(connected())
+        rows[-1]["loading"] = 1
+        self.check_flags(rows, False, False)
+
+    def test_shutdown_invalidates_play_and_login(self):
+        self.check_flags(loader_rows(connected()), False, False, log=LOADER + SHUTDOWN)
+        self.check_flags(connected(), False, False, log=MAP + SHUTDOWN, target="Interlude_P")
+
+    def test_previous_level_cannot_supply_second_sample(self):
+        rows = loader_rows(connected()) + loader_rows([sample(17.0)], "Interlude_P")
+        self.check_flags(rows + loader_rows([sample(18.0)]), False, False)
+
+    def test_previous_level_cannot_supply_login(self):
+        rows = loader_rows(connected(), "Interlude_P")
+        rows += loader_rows([sample(17.0), sample(18.0, players=1)])
+        self.check_flags(rows, True, False)
+
+    def test_direct_server_travel_reaches_the_world_without_loader(self):
+        log = MENU + "[0009.49] Log: Bringing World Glacial_P.TheWorld up for play (30)\n"
+        rows = [sample(s, world="Glacial_P", level=None, streaming=7, loading=0)
+                for s in (1.163, 15.142)]
+        self.check_flags(rows, True, False, log=log)
+        for change in (dict(level="MenuMap"), dict(world="Loader"), dict(loading=1),
+                       dict(streaming=0), dict(streaming=None), dict(local=1)):
+            self.check_flags([dict(row, **change) for row in rows], False, False, log=log)
+        self.check_flags(rows, False, False, log=MENU)
+        self.check_flags(rows, False, False, log=LOADER)
 
 
 if __name__ == "__main__":
