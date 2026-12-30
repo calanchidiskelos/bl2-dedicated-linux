@@ -121,6 +121,25 @@ def mission_ready(rows,*,complete=False):
             and all(type(state.get(k)) is int and state[k]==idx for k in ('field','getter')))
 
 
+def announcement_ready(rows,level):
+    """Verify the new session, twice after creation, before accepting a peer."""
+    def correct(row):
+        data=row.get('campaign')
+        return (isinstance(data,dict) and data.get('verified') is True
+                and type(data.get('mode')) is int and data['mode']==2
+                and type(data.get('level')) is int and data['level']==level)
+    if type(level) is not int or not 1<=level<=80 or not rows or any(not isinstance(r,dict) for r in rows):
+        return False
+    actions=[r for r in rows if 'action' in r]
+    if [r['action'] for r in actions]!=['campaign_before','campaign_after','request','returned']:
+        return False
+    if not correct(actions[1]) or actions[-1].get('accepted') is not True:return False
+    active=rows[rows.index(actions[-1])+1:]
+    if len(active)<2 or not all(r.get('status')=='active' and correct(r) and
+            type(r.get('t')) in (int,float) for r in active[-2:]):return False
+    return 0<=active[-2]['t']<active[-1]['t']<float('inf')
+
+
 def stations_ready(steps):
     """Require a fresh destination readback. Counts cannot prove client replication."""
     try:
@@ -233,14 +252,28 @@ def run(emit,watch=False):
     udp_since=None
     s=''
     udp_seconds=peak_udp=0
-    guest=Path('/run/bl2-peer').is_dir()
+    listing=os.environ.get('BL2_LISTING_ONLY')=='1'
+    peer=Path('/run/bl2-peer').is_dir()
+    guest=peer and not listing
+    replies=[]
     seed=Path('/run/bl2-seed')
     staging=seed.is_dir()
     campaign=os.environ.get('BL2_CAMPAIGN_GUEST')=='1'
     normal=os.environ.get('BL2_LISTEN_GUEST')=='1'
     via_loader=os.environ.get('BL2_VIA_LOADER')=='1'
     complete=os.environ.get('BL2_COMPLETED_WORLD')=='1'
+    reference_level=int(os.environ['BL2_REFERENCE_LEVEL']) if complete else None
     first_layer=os.environ.get('BL2_FIRST_LAYER')=='1' or os.environ.get('BL2_DEFER_SCENES')=='1'
+    route=os.environ.get('BL2_ROUTE_CHECK')=='1'
+    if os.environ.get('BL2_GARAGE_EVENT')=='1' and (not complete or peer or first_layer or normal
+            or campaign or route or os.environ.get('BL2_REFRESH_DYNAMIC')=='1'):
+        raise SystemExit('Garage event requires a standalone completed world')
+    if listing and (not peer or not complete or campaign or normal or route):
+        raise SystemExit('Invalid search-only experiment')
+    if os.environ.get('BL2_REFRESH_DYNAMIC')=='1' and (not complete or guest or first_layer or normal or campaign or route):
+        raise SystemExit('Dynamic refresh requires the empty completed world')
+    if route and (not complete or guest or first_layer or normal or campaign):
+        raise SystemExit('Route check is only for the empty completed world')
     if complete and (not via_loader or os.environ.get('BL2_MISSION_TRACK')!='1'
                      or os.environ.get('BL2_JOIN_FLOW')!='selection' or os.environ.get('BL2_MISSION_COUNT')!='287'):
         raise SystemExit('Invalid completed experiment')
@@ -267,6 +300,7 @@ def run(emit,watch=False):
     selecting=os.environ.get('BL2_JOIN_FLOW')=='selection'
     shot_origin=os.environ.get('BL2_SHOT_ORIGIN')=='1'
     if selecting and not guest:deadline=start+(202 if os.environ.get('BL2_VIA_LOADER')=='1' else 175)
+    if route:deadline=start+216
     steam=sp.Popen(args,**hidden)
     audio_at=30 if os.environ.get('BL2_LAB_AUDIO')=='1' else None
     try:
@@ -314,7 +348,7 @@ def run(emit,watch=False):
                 udp_since=now
             udp_seconds=now-udp_since if udp_since is not None else 0
             peak_udp=max(udp_seconds,peak_udp)
-            if (guest or discovery) and link is None and udp_seconds>=10 and not announced:
+            if not route and (guest or discovery) and link is None and udp_seconds>=10 and not announced:
                 snap=observations(game/'sdk_mods/world.jsonl')
                 lan_rows=observations(game/'sdk_mods/lan.jsonl') if discovery else []
                 available=not discovery or lan_ready(lan_rows,beacon_seconds)
@@ -330,7 +364,7 @@ def run(emit,watch=False):
                     steps=observations(game/'sdk_mods/loader.jsonl')
                     events=observations(game/'sdk_mods/compare.jsonl')
                     available=available and loader_ready(steps,events,require_early=first_layer)
-                    if complete:available=available and stations_ready(steps)
+                    if complete:available=available and stations_ready(steps) and announcement_ready(lan_rows,reference_level)
                 if campaign or via_loader:
                     available=available and campaign_ready(snap,observations(game/'sdk_mods/dlc.jsonl'),
                         observations(game/'sdk_mods/startup.jsonl'),expected,target,complete=complete)
@@ -343,23 +377,33 @@ def run(emit,watch=False):
                 elif available and assess(s,snap,udp_seconds,target)['dedicated']:
                     announced=True
                     if via_loader:emit(loader_confirmed=True,early_journal=loader_ready(steps,events))
-                    if complete:emit(completed_world=True,stations=73,no_active=True)
-                    if complete and not guest:deadline=min(deadline,now+12)
+                    if complete:emit(completed_world=True,stations=73,no_active=True,
+                                     advertised_playthrough=2,advertised_level=reference_level)
+                    if listing:deadline=min(start+375,now+195)
+                    elif complete and not guest:deadline=min(deadline,now+12)
                     if campaign:emit(campaign_ready=True,missions=expected,dlc=36,compatibility=21,local=0)
                     emit(dedicated_map=target,server_no_local_player=True,lan_ready=discovery)
-                if guest and announced:
+                if peer and announced:
                     from threading import Thread
                     from lan_peer import listen
                     broadcast=os.environ.get('BL2_PRIVATE_BROADCAST')=='1'
-                    link=Thread(target=listen,args=(deadline,emit,discovery,broadcast),daemon=True)
+                    def relay():
+                        replies.append(listen(deadline,emit,discovery,broadcast,search_only=listing))
+                    link=Thread(target=relay,daemon=True)
                     link.start()
             if guest and t>(1400 if normal else 215 if campaign else 160) and link is None:break
             if via_loader and link is None and any('error' in row for row in observations(game/'sdk_mods/loader.jsonl')):
                 emit(loader_aborted=True)
                 break
+            if route and any(row.get('route_done') for row in observations(game/'sdk_mods/loader.jsonl')):
+                break
+            if complete and not route and link is None and any(row.get('action')=='failed'
+                    for row in observations(game/'sdk_mods/lan.jsonl')):
+                emit(announcement_aborted=True)
+                break
             if link is not None and not link.is_alive():
                 if ended is None:ended=now
-                if now-ended>=15:break
+                if listing or now-ended>=15:break
             if prev!=state:
                 emit(elapsed=t,steam=state[1],launcher=state[2],game=bl2,game_log=bool(logs),log_size=len(s),local_7777=state[-1])
                 prev=state
@@ -378,8 +422,17 @@ def run(emit,watch=False):
         elif menu:
             from evidence import menu_observed
             result['menu_observed']=menu_observed(s,rows) and not peak_udp
-        if discovery:
+        if route:
+            from evidence import route_ready
+            result['route_verified']=bool(bl2 and result['dedicated'] and 'fatal error' not in proton.lower()
+                and not (logs and any(logs[0].parent.glob('*.dmp')))
+                and route_ready(observations(game/'sdk_mods/loader.jsonl'),rows))
+        elif discovery:
             result['lan_ready']=announced
+        if listing:
+            result['listing_verified']=bool(announced and replies==[True] and result['dedicated']
+                and announcement_ready(observations(game/'sdk_mods/lan.jsonl'),reference_level)
+                and not any(r.get('players') or r.get('local') for r in rows))
         if selecting and guest:
             result['publication']=publication_evidence(observations(game/'sdk_mods/join.jsonl'))
         emit(ever_game=ever,observations=len(rows),udp_seconds=round(udp_seconds,1),
@@ -391,7 +444,7 @@ def run(emit,watch=False):
              proton_log=bool(proton),api_failure_seen='SteamAPI_Init() failed' in proton,
              server_command_seen='Command line: server '+target+'?' in s,**result)
     finally:
-        if guest:
+        if peer:
             Path('/run/bl2-peer/guest.sock').unlink(missing_ok=True)
         shutdown()
         try:steam.wait(timeout=25)
@@ -401,6 +454,8 @@ def run(emit,watch=False):
         else:emit(steam_exit=steam.returncode)
     if steam.returncode!=0:return 4
     if not ever:return 2
+    if route:return 0 if result['route_verified'] else 6
+    if listing:return 0 if result['listing_verified'] else 6
     if normal:return 0 if announced and result['guest_roundtrip'] else 8
     if menu:return 0 if result['menu_observed'] else 7
     return exit_status(result,guest)

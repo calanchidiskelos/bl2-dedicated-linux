@@ -6,7 +6,7 @@ from types import SimpleNamespace as Obj
 import unittest
 from unittest.mock import Mock, call
 
-from discovery import LanSession, describe_content
+from discovery import LanSession, describe_content, lan_schema
 
 
 EXPECTED = dict(bIsLanMatch=True, bIsDedicated=True, bShouldAdvertise=True,
@@ -17,6 +17,47 @@ def settings(**overrides):
     fields = dict(Name="Match_1", Class=Obj(Name="WillowOnlineGameSettings"))
     fields.update(overrides)
     return Obj(**fields)
+
+
+class SchemaTests(unittest.TestCase):
+    def test_only_cdo_campaign_names_ids_and_signatures(self):
+        class Method:
+            def __init__(self):
+                self._func = Obj(_properties=lambda:[
+                    Obj(Name='PropertyId',PropertyFlags=128),Obj(Name='SessionToken',PropertyFlags=128),
+                    Obj(Name='Value',PropertyFlags=128),Obj(Name='Local',PropertyFlags=0)])
+                self.called = False
+
+            def __call__(self,*args):
+                self.called = True
+
+        method = Method()
+        obj = settings(SetIntProperty=method,SetUserLevel=method,CurrentLevel=72,
+            PROPERTY_EXP_LEVEL=268435457,WPS_PLAYTHROUGH=268435465,PROPERTY_ACCOUNT_LEVEL=20,
+            PROPERTY_LEVEL_LABEL='private',WPS_NAME=2,PropertyMappings=[
+                Obj(Name='ExpLevel',Id=268435457,MappingType=1,Value='private'),
+                Obj(Name='UserLevel',Id=2),Obj(Name='private',Id=3)],
+            LocalizedSettingsMappings=[Obj(Name='PlayThrough',Id=268435465)])
+        sdk = Obj(find_class=Mock(return_value=Obj(ClassDefaultObject=obj)),construct_object=Mock())
+        schema = lan_schema(sdk)
+        sdk.find_class.assert_called_once_with('WillowGame.WillowOnlineGameSettings')
+        sdk.construct_object.assert_not_called()
+        self.assertFalse(method.called)
+        self.assertEqual(schema['api'],{'SetIntProperty':['PropertyId','Value']})
+        self.assertEqual(schema['ids'],{'PROPERTY_EXP_LEVEL':268435457,
+            'WPS_PLAYTHROUGH':268435465,'PROPERTY_LEVEL_LABEL':None})
+        self.assertEqual(schema['PropertyMappings'],dict(count=3,entries=[
+            dict(name='ExpLevel',id=268435457,kind=1)]))
+        self.assertEqual(schema['LocalizedSettingsMappings'],dict(count=1,entries=[
+            dict(name='PlayThrough',id=268435465,kind=None)]))
+        self.assertNotIn('private',json.dumps(schema))
+
+    def test_missing_metadata_is_optional(self):
+        self.assertEqual(lan_schema(None),{'unavailable':True})
+        sdk = Obj(find_class=lambda cls:Obj(ClassDefaultObject=settings()))
+        schema = lan_schema(sdk)
+        self.assertEqual(schema['PropertyMappings'],dict(count=None,entries=[]))
+        self.assertEqual(schema['LocalizedSettingsMappings'],dict(count=None,entries=[]))
 
 
 class LanSessionTests(unittest.TestCase):
@@ -53,6 +94,101 @@ class LanSessionTests(unittest.TestCase):
         self.interface.CreateOnlineGame.assert_not_called()
         self.assertFalse(self.probe.attempted)
         self.assertIsNone(self.probe.requested)
+
+    def set_campaign(self,level=50):
+        self.probe=LanSession(self.sdk,'interlude_p',self.log,campaign_level=level)
+        tracker=Obj(bDataValidated=True,MissionList=[1]*287,GetActiveMission=lambda:None)
+        self.world.GRI=Obj(MissionTracker=tracker,GetCurrPlaythrough=lambda:2,PRIArray=[])
+        ids={'PlayThrough':268435465, 'HostExpLevel':268435495,'Other':268435457}
+        self.fresh.PropertyMappings=[Obj(Id=pid,Name=name,MappingType=0) for name,pid in ids.items()]
+        self.fresh.Properties=[Obj(PropertyId=pid,AdvertisementType=2,Data=Obj(Type=1)) for pid in ids.values()]
+        values={pid:0 for pid in ids.values()}
+        self.fresh.GetExpLevel=lambda obj:values[ids['HostExpLevel']]
+        self.fresh.GetPlaythrough=lambda obj:values[ids['PlayThrough']]
+        self.fresh.SetIntProperty=Mock(side_effect=values.__setitem__)
+        self.fresh.HasProperty=lambda pid:pid in values
+        return values
+
+    def test_completed_campaign_uses_only_validated_settings_and_tracks_live_readback(self):
+        values=self.set_campaign(54)
+        self.observe(12)
+        self.interface.CreateOnlineGame.assert_called_once_with(0,'Game',self.fresh)
+        self.assertEqual(self.fresh.SetIntProperty.call_args_list,[call(268435465,2),call(268435495,54)])
+        self.assertEqual(values[268435457],0)
+        records=self.records()
+        self.assertEqual([r.get('action') for r in records[1:]],['campaign_before','campaign_after','request','returned'])
+        self.assertFalse(records[1]['campaign']['verified'])
+        after=records[2]['campaign']
+        self.assertEqual((after['mode'],after['level'],after['verified']),(2,54,True))
+        self.assertEqual(set(after['properties']),{'PlayThrough','HostExpLevel'})
+        self.assertEqual(after['properties']['HostExpLevel'],
+            dict(advertisement=2,data_type=1,count=1,present=True,id=268435495))
+        self.interface.GetGameSettings.return_value=self.fresh
+        self.observe(15)
+        self.observe(18)
+        self.assertEqual([r.get('campaign') for r in self.records()[-2:]],[after,after])
+        values[268435465]=0
+        self.observe(21)
+        self.assertFalse(self.records()[-1]['campaign']['verified'])
+        self.assertEqual(self.fresh.SetIntProperty.call_count,2)
+        self.interface.CreateOnlineGame.assert_called_once()
+
+    def test_disallow_campaign_without_a_validated_empty_world(self):
+        for attr,value in [('bDataValidated',False),('MissionList',[1]*286),('GetActiveMission',lambda:1),
+                           ('GetCurrPlaythrough',lambda:0),('PRIArray',[object()])]:
+            with self.subTest(attr=attr):
+                self.set_campaign()
+                gri=self.world.GRI
+                setattr(gri if hasattr(gri,attr) else gri.MissionTracker,attr,value)
+                self.observe(12)
+                self.fresh.SetIntProperty.assert_not_called()
+                self.interface.CreateOnlineGame.assert_not_called()
+                self.assertEqual(self.records()[-1]['stage'],'campaign')
+
+    def test_disallow_mismatched_mappings_without_writes(self):
+        for attr,value in [('MappingType',1),('Id',268435457),('Name','Level')]:
+            with self.subTest(attr=attr):
+                self.set_campaign()
+                setattr(self.fresh.PropertyMappings[1],attr,value)
+                self.observe(12)
+                self.fresh.SetIntProperty.assert_not_called()
+                self.interface.CreateOnlineGame.assert_not_called()
+        self.set_campaign()
+        self.fresh.PropertyMappings.append(Obj(Name='Other',Id=268435465,MappingType=0))
+        self.observe(12)
+        self.fresh.SetIntProperty.assert_not_called()
+        self.interface.CreateOnlineGame.assert_not_called()
+
+    def test_bad_getter_never_creates_or_retries_campaign(self):
+        self.set_campaign()
+        self.fresh.GetExpLevel=lambda obj:0
+        self.assert_failure('campaign','ValueError')
+        self.assertFalse(self.records()[2]['campaign']['verified'])
+        self.assertEqual(self.fresh.SetIntProperty.call_count,2)
+
+    def test_missing_getter_prevents_writes(self):
+        self.set_campaign()
+        self.fresh.GetPlaythrough=Mock(side_effect=ValueError('PRIVATE'))
+        self.assert_failure('campaign','ValueError')
+        self.fresh.SetIntProperty.assert_not_called()
+
+    def test_duplicate_catalog_entry_blocks_announcement(self):
+        self.set_campaign()
+        self.fresh.Properties.append(self.fresh.Properties[0])
+        self.assert_failure('campaign','ValueError')
+
+    def test_no_modification_on_preexisting_match(self):
+        self.set_campaign()
+        self.interface.GetGameSettings.return_value=self.fresh
+        self.observe(12)
+        self.fresh.SetIntProperty.assert_not_called()
+        self.assert_idle()
+        self.assertNotIn('campaign',self.records()[0])
+
+    def test_invalid_campaign_level(self):
+        for invalid in [True,0,81,1.5,'51']:
+            with self.assertRaises(ValueError):
+                self.set_campaign(invalid)
 
     def test_dedicated_loader_excludes_direct_transitional_and_wrong_levels(self):
         self.probe.via_loader=True

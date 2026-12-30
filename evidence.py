@@ -131,6 +131,75 @@ def campaign_ready(world,content,startup,expected,target='Glacial_P',via_loader=
         return False
 
 
+def route_ready(steps, records):
+    """Cross-check the empty round trip against independent world samples."""
+    route = ['interlude_p', 'sanctuaryair_p', 'interlude_p']
+    if not isinstance(steps, (list, tuple)) or not isinstance(records, (list, tuple)):
+        return False
+
+    def counts(row, **expected):
+        return all(type(row.get(k)) is int and row[k] == v for k, v in expected.items())
+
+    legs = []
+    done = False
+    for row in steps:
+        if not isinstance(row, dict) or 'error' in row or done:
+            return False
+        if 'route_leg' in row:
+            if ('route_done' in row or row.get('verified') is not True
+                    or not counts(row, local=0, players=0, missions=287, stations=73)):
+                return False
+            legs.append(row['route_leg'])
+        elif 'route_done' in row:
+            if row['route_done'] is not True or legs != route:
+                return False
+            done = True
+    if not done:
+        return False
+
+    # ExampleEntry is the engine's empty transition world. It cannot provide
+    # clock samples for either side of the change.
+    markers = ('init', 'ready', 'registration_error', 'server_travel_requested', 'server_travel_returned')
+    visits = []
+    current = None
+    first = last = None
+    for row in records:
+        if not isinstance(row, dict) or 'error' in row:
+            return False
+        event = row.get('event')
+        if 'world' not in row and event in markers and set(row) <= {'event', 'wall'}:
+            continue
+        if (row.get('game') != 'WillowCoopGameInfo'
+                or not counts(row, net=1, local=0, players=0, limit=1)
+                or (row.get('identities') is not None and not counts(row, identities=0))
+                or not isinstance(event, str) or event.endswith((':PreLogin', ':Login', ':PostLogin', ':Logout'))):
+            return False
+        world = str(row.get('world')).lower()
+        if world != current:
+            if current in route and (last is None or last <= first):
+                return False
+            current = world
+            first = last = None
+            if world in route:
+                visits.append(world)
+                if visits != route[:len(visits)]:
+                    return False
+            elif world not in ('menumap', 'loader', 'exampleentry'):
+                return False
+        if world not in route:
+            continue
+        seconds = row.get('seconds')
+        if (not counts(row, identities=0, loading=0) or row.get('level', '') is not None
+                or type(row.get('streaming')) is not int or row['streaming'] <= 0
+                or type(seconds) not in (int, float) or not 0 <= seconds < math.inf
+                or (last is not None and seconds < last)):
+            return False
+        if first is None:
+            first = seconds
+        last = seconds
+    return visits == route and current == route[-1] and last is not None and last > first
+
+
 def publication_evidence(rows):
     """Report the first remote join only. A sent request alone is insufficient."""
     applications={'ApplyPlayerSaveGameData':'applied_player',

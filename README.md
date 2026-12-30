@@ -15,7 +15,37 @@ python3 -B -I lab.py "$LAB" steam-travel --map Interlude_P \
   --reference-save "$SAVE" --private-audio --compare-init --via-loader --completed-world
 ```
 
-Il gioco verifica il diario anche nel mondo finale. La verifica richiede gli stati delle missioni, i progressi, le serie di obiettivi e i sotto-obiettivi, la convalida del gestore e l'assenza di una missione selezionata. Il laboratorio legge due volte sia l'elenco delle stazioni sia il numero di bit attivi. Nel catalogo osservato due definizioni hanno nome breve `Cliffs`. Per quella collisione si sceglie la definizione di base. La sonda rifiuta ulteriori ambiguità. Le stazioni con `bSendOnly` ammettono solo partenze. Una lista lato server richiede ancora una verifica sul client.
+Il gioco verifica il diario anche nel mondo finale. La verifica richiede gli stati e i livelli delle missioni, i progressi, le serie di obiettivi e i sotto-obiettivi, la convalida del gestore e l'assenza di una missione selezionata. Il laboratorio legge due volte sia l'elenco delle stazioni sia il numero di bit attivi. Nel catalogo osservato due definizioni hanno nome breve `Cliffs`. Per quella collisione si sceglie la definizione di base. La sonda rifiuta ulteriori ambiguità. Le stazioni con `bSendOnly` ammettono solo partenze.
+
+**Limite del viaggio rapido con ospite.** Il terminale del client originale mostra Sanctuary e altre destinazioni. Confermare il viaggio verso Sanctuary ha causato un arresto di BL2 sulla VPS e la disconnessione dell'ospite. L'ultimo evento osservato è `CheckMapChangeConditions`. La posizione dell'errore nel modulo coincide con quella di due precedenti cambi mappa a server vuoto. L'ultimo evento da solo non identifica l'istruzione guasta. Evitare di confermare viaggi nelle prove con giocatori. Il server rimane sperimentale e isolato.
+
+### Prove separate senza ingresso di giocatori
+
+Aggiungere al comando precedente la variante desiderata.
+
+| Opzione | Che cosa verifica |
+|---|---|
+| `--route-check` | Esegue un itinerario fisso con `ServerTravel` da The Dust a Sanctuary in volo e ritorno. Nessun canale per il PC. |
+| `--refresh-dynamic` | Disattiva e riattiva la visibilità di `Interlude_Dynamic` dopo la convalida del diario. Mantiene il livello caricato e osserva le serrande senza muoverle. |
+| `--garage-event` | Prova isolata a server vuoto. Chiede al gestore della missione di Roland di inviare l'evento identificato sulla mappa. Richiede un unico ricevente e una missione già completata. |
+| `--garage-check` | Prova separata alle stesse condizioni. Interroga il ricevente della mappa con il controllo preventivo di BL2. Prosegue solo in caso di esito positivo. |
+| `--listing-only` | Consente al PC di cercare la partita tramite il canale SSH esistente. Il ponte sulla VPS esclude i datagrammi di gioco e termina entro 20 secondi dalla prima risposta inoltrata. Utilizzabile anche con `--refresh-dynamic`. |
+
+Per la ricerca attendere `link=ready` con `search_only=true`, poi eseguire il client LAN esistente e aprire **Trova partite**. Annotare livello e modalità, senza selezionare la partita. La chiusura del canale dopo la ricerca è prevista. `listing_verified` indica una risposta inoltrata e l'assenza di ingressi. I valori mostrati a schermo vanno verificati dal PC.
+
+Il primo viaggio a vuoto ha caricato il pacchetto `SanctuaryAir_P` lasciando inattivi tutti i livelli secondari. La variante corretta richiede esplicitamente Audio, Combat, Dynamic, FX, Light e Side se nessuno è richiesto. Lascia invariato il livello Px. Ciascun mondo ha un nuovo gestore delle missioni, quindi il laboratorio ripristina i dati del riferimento e verifica di nuovo il risultato. L'itinerario ha superato le tre verifiche con 287 missioni, 73 stazioni e zero personaggi. Il controllo finale richiede anche campioni indipendenti del tempo di simulazione in avanzamento nelle tre tappe. Questo percorso a server vuoto non trasferisce il personaggio di un ospite e non salva nuovi progressi.
+
+La partita vuota lasciava `HostExpLevel` e `PlayThrough` a zero anche dopo il ripristino della difficoltà. Il profilo completato ora imposta sull'oggetto della nuova sessione il livello del riferimento e la modalità del mondo convalidato. Controlla entrambe le letture prima della creazione della sessione e in due campioni successivi. Non modifica il livello dell'ospite, le statistiche dei nemici o le impostazioni predefinite della classe. Il valore nell'elenco da solo non dimostra l'adattamento dei nemici ai giocatori presenti.
+
+Il client originale ha confermato il passaggio da livello 0 in Normale a livello 50 in Cacciatore definitivo nella lista LAN. Il ponte ha inoltrato una ricerca e una risposta. Il contatore dei datagrammi di gioco è rimasto a zero in entrambe le direzioni.
+
+Nella stessa prova il livello Dynamic è stato prima nascosto, poi riattivato con il diario convalidato. Le serrande sono rimaste nella posizione iniziale. La sonda ha trovato un collegamento diretto dalla classe `WillowSeqEvent_MissionRemoteEvent` associata alla missione di Roland verso l'animazione comune alle due serrande. Il ricevente era abilitato e registrato. Il contatore di attivazione era a zero prima e dopo il ripristino della visibilità.
+
+La prova `--garage-event` esclude tutte le modalità con un collegamento al PC e le altre varianti sperimentali sulla mappa. Verifica prima il mondo, il diario, la firma del metodo e i collegamenti del ricevente. Recupera il nome dell'evento in memoria. Effettua al massimo una richiesta al gioco, senza modificare direttamente porte, collisioni o stato della missione. Attende almeno dieci secondi di simulazione prima di ripetere i controlli del diario e delle stazioni e confrontare entrambe le serrande.
+
+Il primo controllo si è fermato prima dell'invio perché il numero locale dell'animazione era ambiguo. La selezione ora richiede anche il collegamento a entrambe le serrande. Nella prova successiva il metodo `RunMissionCustomEvent` è rientrato. Dopo circa 12 secondi il contatore dell'evento era ancora a zero e le due serrande erano ferme. Le verifiche di diario e stazioni sono riuscite. La prova ha riportato `no_door_motion` senza aprire il canale di gioco.
+
+In una sessione separata, `--garage-check` ha verificato la firma di `Engine.SequenceEvent:CheckActivate`. Con il mondo come origine, nessun attore istigatore e il parametro di prova attivo, il gioco ha restituito `false`. Il conteggio delle attivazioni è rimasto a zero e il laboratorio ha chiuso la prova senza richiedere l'apertura. Questa misura riguarda soltanto le condizioni a server vuoto. Rimane da confrontare il contesto dell'evento nella LAN ordinaria, inclusi origine, istigatore e momento dell'attivazione.
 
 Per una prova privata con un solo ospite, usare un personaggio di test separato di livello 51 con backup verificato. Aggiungere insieme `--campaign-guest --play-probe --shot-origin --instant-bullets`. Prima del collegamento attendere `completed_world`, `campaign_ready` e `link=ready`. Non accettare salti di missione o sostituzioni di altri personaggi. Confrontare i file dei personaggi sul PC prima e dopo l'uscita. Il canale SSH resta riservato al laboratorio.
 

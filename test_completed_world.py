@@ -39,6 +39,12 @@ class CompletedWorldTests(unittest.TestCase):
         self.gri=Obj(mode=0,GetCurrPlaythrough=lambda:self.gri.mode,
                      SetCurrentPlaythrough=Mock(side_effect=lambda pc,n:setattr(self.gri,'mode',n)))
 
+    def test_completed_campaign_rejects_lost_mission_levels(self):
+        self.probe.apply(self.gri,self.tracker)
+        self.table['GD_Trial.M_0'].MissionDef.GameStage=0
+        self.probe.snapshot(self.gri,self.tracker)
+        self.assertFalse(self.probe.verified)
+
     def initialize(self,entries,filtered,pc):
         self.assertIsNone(pc)
         self.assertEqual(filtered,[])

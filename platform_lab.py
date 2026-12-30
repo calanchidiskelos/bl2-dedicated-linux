@@ -47,6 +47,7 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
             if complete:
                 from campaign import completed_seed, visited_stations
                 projection=completed_seed(decoded)
+                env['BL2_REFERENCE_LEVEL']=str(projection['level'])
                 station_names=visited_stations(decoded)
                 need(len(station_names)==73 and {'Interlude','Sanctuary'}<=set(station_names)
                      and campaign(decoded)['station']=='Sanctuary','Unexpected completed station list')
@@ -183,9 +184,10 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
                     'LAN = None', "LAN = NormalLan(unrealsdk, DEST.with_name('lan.jsonl'))")
             elif env.get('BL2_DISCOVERY')=='1':
                 refresh=env.get('BL2_REFRESH_CONTENT')=='1'
+                level=projection['level'] if env.get('BL2_COMPLETED_WORLD')=='1' else None
                 # The two-step trial ends in a new Interlude_P world.
                 source=(here/'discovery.py').read_text()+'\n'+source.replace(
-                    'LAN = None', f"LAN = LanSession(unrealsdk, TRAVEL_TARGET, DEST.with_name('lan.jsonl'), refresh={refresh})")
+                    'LAN = None', f"LAN = LanSession(unrealsdk, TRAVEL_TARGET, DEST.with_name('lan.jsonl'), refresh={refresh}, campaign_level={level!r})")
             if env.get('BL2_COMPARE_INIT')=='1':
                 parts=['dialog_watch','ai_watch','compare_dialog','compare_ai','compare_garage','compare_init']
                 code='\n'.join((here/(part+'.py')).read_text() for part in parts if
@@ -197,12 +199,19 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
                 stations=station_names if complete else None
                 first=env.get('BL2_FIRST_LAYER')=='1'
                 defer=env.get('BL2_DEFER_SCENES')=='1'
+                route=env.get('BL2_ROUTE_CHECK')=='1'
+                refresh_dynamic=env.get('BL2_REFRESH_DYNAMIC')=='1'
+                garage=env.get('BL2_GARAGE_EVENT')=='1'
+                check=env.get('BL2_GARAGE_CHECK')=='1'
+                need(not check or garage,'Missing garage experiment')
                 if env.get('BL2_STATION_CHECK')=='1':
                     from campaign import visited_stations
                     need(not env.get('BL2_CAMPAIGN_GUEST') and not normal,'Empty station check only')
                     stations=visited_stations(decoded)
                 source=source.replace('LOADER_TRIAL = None',(here/'loader_trial.py').read_text()+
-                    f"\nLOADER_TRIAL = LoaderTrial(DEST.with_name('loader.jsonl'), WORLD_SEED, {stations!r}, first_layer={first!r}, defer={defer!r})")
+                    f"\nLOADER_TRIAL = LoaderTrial(DEST.with_name('loader.jsonl'), WORLD_SEED, {stations!r}, "
+                    f"first_layer={first!r}, defer={defer!r}, route={route!r}, refresh_dynamic={refresh_dynamic!r}, "
+                    f"garage={garage!r}, check={check!r})")
             sensor=runtime/'travel.py'
             if mode=='steam-travel':
                 source=source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL']))

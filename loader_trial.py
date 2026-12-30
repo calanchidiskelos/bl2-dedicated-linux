@@ -1,14 +1,77 @@
-"""One checked map change, on the game thread of a private empty BL2 server."""
+"""Checked map changes on the game thread of a private empty BL2 server."""
 import json
+import re
 import time
 
 if 'iw_start_pair' not in globals():
     from init_watch import iw_start_pair,iw_get,iw_scalar,iw_length,iw_call,iw_func,iw_route,iw_names,iw_params
     from compare_init import ci_package
+    from compare_garage import CompareGarage,cg_receiver
+    from discovery import lan_schema
+
+
+def lt_garage_moved(before,after):
+    try:
+        keys={'InterpActor_12','InterpActor_21'}
+        for sample in (before,after):
+            action=sample['bindings']['SeqAct_Interp_3']
+            if set(action['doors'])!=keys or set(sample['doors'])!=keys:return False
+        return (before['bindings']['SeqAct_Interp_3']['position']==0
+                and after['bindings']['SeqAct_Interp_3']['position']>0
+                and all(abs(after['doors'][k]['xyz'][2]-before['doors'][k]['xyz'][2])>1
+                        or after['doors'][k]['rotation']!=before['doors'][k]['rotation'] for k in keys))
+    except (KeyError,IndexError,TypeError):return False
+
+
+def lt_activation(receiver,world,emit):
+    """Ask the map's own event to test its conditions. No fabricated player."""
+    fn=iw_func(receiver,'CheckActivate')
+    if not fn:
+        emit(receiver_methods=[n for n in iw_names(receiver)
+            if any(k in n.lower() for k in ('activat','event','mission','trigger'))][:48])
+        return False
+    fields=[p for p in fn._properties() if int(p.PropertyFlags)&128]
+    names=iw_params(fn)
+    kinds=[str(p.Class.Name) for p in fields]
+    emit(receiver_api=iw_route(fn),params=names,kinds=kinds)
+    if (iw_route(fn)!='Engine.SequenceEvent:CheckActivate' or len(fields)<4
+            or names[:3] not in (['InOriginator','InInstigator','bTest'],['Originator','Instigator','bTest'])
+            or names[-1]!='ReturnValue' or kinds[-1]!='BoolProperty'
+            or kinds[:3]!=['ObjectProperty','ObjectProperty','BoolProperty']
+            or any(iw_route(p.PropertyClass)!='Engine.Actor' for p in fields[:2])
+            or any(not int(p.PropertyFlags)&16 for p in fields[3:-1])):
+        return False
+    allowed=receiver.CheckActivate(world,None,True)
+    emit(receiver_test=allowed is True,count=iw_scalar(receiver.ActivateCount))
+    if (allowed is not True or receiver.ActivateCount!=0 or receiver.bActive is not False
+            or receiver.bRegistered is not True or receiver.bEnabled is not True):return False
+    accepted=receiver.CheckActivate(world,None,False)
+    emit(receiver_activated=accepted is True,count=iw_scalar(receiver.ActivateCount))
+    return accepted is True
+
+
+def lt_package(world):
+    if iw_route(world).partition('.')[0].lower()=='sanctuaryair_p':return 'sanctuaryair_p'
+    return ci_package(world)
+
+
+def lt_air_layers(world):
+    """Only the six installed gameplay layers of the airborne Sanctuary."""
+    expected={'sanctuaryair_'+name for name in ('audio','combat','dynamic','fx','light','side')}
+    layers={}
+    for level in world.StreamingLevels:
+        if level is None:continue
+        key=str(level.PackageName).casefold()
+        if key=='sanctuaryair_px':continue
+        if key not in expected or key in layers or level.bIsRequestingUnloadAndRemoval is not False:
+            raise ValueError('Unexpected layer')
+        layers[key]=level
+    if set(layers)!=expected:raise ValueError('Incomplete map')
+    return list(layers.values())
 
 
 def lt_empty(world,engine,seed,package):
-    if (ci_package(world)!=package or world.NetMode!=1 or len(engine.GamePlayers)
+    if (lt_package(world)!=package or world.NetMode!=1 or len(engine.GamePlayers)
             or world.Game.NumPlayers!=0 or world.Game.MaxPlayers!=1
             or str(world.Game.Class.Name)!='WillowCoopGameInfo'
             or seed.target!='interlude_p' or seed.seed['mode']!=2
@@ -53,7 +116,11 @@ def lt_stations(gri,names,emit,apply,sdk,complete=False):
     except Exception:pass
     emit(station_api=iw_route(fn),params=args,schema=schema)
     found=snapshot('before' if apply else 'retained')
-    if not apply:return set(found)==wanted and len(found)==len(names)
+    if not apply:
+        if complete:
+            bits=iw_get(gri,'FastTravelLocationsBitfield')
+            if bits is None or len(bits)!=16 or sum(int(x).bit_count() for x in bits)!=73:return False
+        return set(found)==wanted and len(found)==len(names)
     if (iw_route(fn)!='WillowGame.WillowGameReplicationInfo:AddFastTravelLocation'
             or args!=[('TravelLocation','ObjectProperty')]
             or schema.get('TravelLocation')!=['ObjectProperty','WillowGame.TravelStationDefinition']
@@ -120,15 +187,37 @@ def lt_stations(gri,names,emit,apply,sdk,complete=False):
                 and iw_params(check)==['TravelLocation','ReturnValue'] and len(props)==1
                 and str(props[0].Class.Name)=='ObjectProperty'
                 and iw_route(iw_get(props[0],'PropertyClass'))=='WillowGame.TravelStationDefinition'):
-            emit(registered=sum(gri.IsStationInList(obj) is True for obj in definitions.values()))
-        else:emit(lookup=[str(x.Class.Name) for x in props])
+            registered=sum(gri.IsStationInList(obj) is True for obj in definitions.values())
+            emit(registered=registered)
+            if registered!=len(wanted):return False
+        else:
+            emit(lookup=[str(x.Class.Name) for x in props])
+            return False
     return set(snapshot('after'))==wanted
 
 
 class LoaderTrial:
-    def __init__(self,path,seed,stations=None,*,first_layer=False,defer=False):
+    itinerary=('Interlude_P','SanctuaryAir_P','Interlude_P')
+
+    def __init__(self,path,seed,stations=None,*,first_layer=False,defer=False,route=False,refresh_dynamic=False,garage=False,check=False):
         self.stations=stations
         self.complete=seed.seed.get('complete') is True
+        if route and (not self.complete or not stations or first_layer or defer):
+            raise ValueError('Route check requires a complete baseline')
+        self.route=route
+        if refresh_dynamic and (not self.complete or not stations or first_layer or defer or route):
+            raise ValueError('Dynamic refresh requires a complete baseline')
+        self.refresh_dynamic=refresh_dynamic
+        if garage and (not self.complete or not stations or first_layer or defer or route or refresh_dynamic):
+            raise ValueError('Garage event requires a complete baseline')
+        self.garage=garage
+        if check and not garage:raise ValueError('Missing garage experiment')
+        self.check=check
+        self.garage_before=None
+        self.refresh_phase='new'
+        self.dynamic=None
+        self.leg=0
+        self.air_requested=False
         self.first_layer=first_layer
         self.defer=defer
         self.held=[]
@@ -142,7 +231,7 @@ class LoaderTrial:
         self.failed=False
 
     def emit(self,**row):
-        if self.count>=120:return
+        if self.count>=(250 if self.route else 120):return
         self.count+=1
         row.update(phase=self.phase,t=round(time.monotonic()-self.seed.watch.start,3))
         with self.path.open('a',encoding='utf-8') as fp:
@@ -151,6 +240,9 @@ class LoaderTrial:
     def stop(self,reason):
         self.failed=True
         self.seed.verified=False
+        if self.dynamic is not None:
+            try:self.dynamic.bShouldBeVisible=True
+            finally:self.dynamic=None
         if self.held:self.release()
         self.emit(error=reason)
 
@@ -182,9 +274,11 @@ class LoaderTrial:
         if restored!=2:raise ValueError('Failed to restore layer requests')
 
     def poll(self,world,engine,event):
-        if self.failed or self.busy or self.phase=='retained':return
-        package=ci_package(world)
-        if package not in ('loader','interlude_p'):return
+        if self.failed or self.busy or self.phase in ('retained','route_done'):return
+        package=lt_package(world)
+        if self.route and self.phase in ('travel','mapped'):
+            if package!=self.itinerary[self.leg].lower():return
+        elif package not in ('loader','interlude_p'):return
         self.busy=True
         try:self.advance(world,engine,event,package)
         except Exception as exc:self.stop(type(exc).__name__)
@@ -228,6 +322,9 @@ class LoaderTrial:
                     and int(world.GRI.GetCurrPlaythrough())==2):
                 return self.stop('journal')
             self.phase='travel'
+            if self.route:
+                try:self.emit(lan_schema=lan_schema(seed.sdk))
+                except Exception as exc:self.emit(schema_unavailable=type(exc).__name__)
             self.emit(request='ServerTravel')
             world.ServerTravel('Interlude_P?dedicated=true?bIsLanMatch=true?MaxPlayers=1',True,False)
             return
@@ -260,6 +357,26 @@ class LoaderTrial:
                     return self.stop('activation_order')
                 if loaded!=4 or visible!=4 or any(x.LoadedLevel is None for x in self.held):return
                 self.emit(loaded_deferred=2)
+            elif package=='sanctuaryair_p':
+                if not event.endswith(':Timer') or not self.route or self.leg!=1:return
+                if not self.air_requested and not requested:
+                    if not lt_empty(world,engine,seed,package) or world.IsPreparingMapChange():return
+                    if world.CommittedPersistentLevel is not None:return self.stop('unexpected_level')
+                    self.emit(air_layout=[{k:iw_scalar(iw_get(x,k)) for k in
+                              ('bShouldBeLoaded','bShouldBeVisible','bIsVisible','bIsRequestingUnloadAndRemoval')}
+                              for x in world.StreamingLevels])
+                    air=lt_air_layers(world)
+                    if any(x.bIsVisible is not False or x.bShouldBeVisible is not False for x in air):
+                        return self.stop('unexpected_visibility')
+                    self.air_requested=True
+                    for x in air:
+                        x.bShouldBeLoaded=True
+                        x.bShouldBeVisible=True
+                    self.emit(requested_layers=len(air))
+                    return
+                if layers!=(6,6,6):return
+                if any(x.bShouldBeVisible is not True or x.bIsVisible is not True or x.LoadedLevel is None
+                       for x in lt_air_layers(world)):return
             elif len(requested)!=6:return
             elif self.first_layer and not seed.attempted:
                 if (loaded,visible)!=(1,1):
@@ -299,23 +416,153 @@ class LoaderTrial:
             if not event.endswith(':Timer'):return
             if not lt_empty(world,engine,seed,package) or not tracker.bDataValidated:return self.stop('lost_map')
             if world.TimeSeconds<self.timer:return
+            if self.refresh_dynamic and not self.refresh(world,engine):return
+            if self.garage and self.garage_before is None:
+                return self.request_garage(world,engine,tracker)
             seed.stage='retained'
             seed.snapshot(world.GRI,tracker)
             seed.world_levels(world)
             if not seed.verified:return self.stop('changed_journal')
             if self.stations is not None and not lt_stations(world.GRI,self.stations,self.emit,False,seed.sdk,self.complete):
                 return self.stop('lost_stations')
+            if self.route:return self.next_leg(world,engine,package)
+            if self.garage:
+                after=CompareGarage(seed.sdk,self.emit).sample(world,engine,None)
+                self.emit(garage_event='after',garage=after)
+                if not lt_garage_moved(self.garage_before,after):return self.stop('no_door_motion')
             self.phase='retained'
             self.emit(verified=True,players=world.Game.NumPlayers,local=len(engine.GamePlayers))
+
+    def request_garage(self,world,engine,tracker):
+        # Limit the empty-world experiment to one verified two-door receiver.
+        seed=self.seed
+        if (not self.garage or self.garage_before is not None or not self.complete or
+                not lt_empty(world,engine,seed,'interlude_p') or not seed.verified or
+                tracker!=world.GRI.MissionTracker or tracker.bDataValidated is not True or
+                tracker.GetActiveMission() is not None or int(world.GRI.GetCurrPlaythrough())!=2 or
+                world.IsPreparingMapChange() or iw_call(world,'IsInSeamlessTravel') is not False or
+                world.CommittedPersistentLevel is not None or len(world.GRI.FastTravelLocations)!=73):
+            return self.stop('garage_state')
+        seed.stage='before_garage'
+        definitions=seed.snapshot(world.GRI,tracker)
+        if not seed.verified:return self.stop('garage_journal')
+        mission,=[m for m in definitions if iw_route(m).lower()=='gd_episode06.m_ep6_rescueroland']
+        if int(tracker.GetMissionStatus(mission))!=4:return self.stop('garage_mission')
+        fn=iw_func(tracker,'RunMissionCustomEvent')
+        props=[p for p in fn._properties() if int(p.PropertyFlags)&128]
+        kinds=[str(p.Class.Name) for p in props]
+        self.emit(garage_api=iw_route(fn),params=iw_params(fn),kinds=kinds)
+        if (iw_route(fn)!='WillowGame.MissionTracker:RunMissionCustomEvent'
+                or iw_params(fn)!=['Mission','EventName'] or kinds!=['ObjectProperty','NameProperty']
+                or iw_route(props[0].PropertyClass)!='WillowGame.MissionDefinition'):
+            return self.stop('garage_signature')
+        try:receiver=cg_receiver(seed.sdk,world,mission)
+        except ValueError as exc:
+            code=str(exc)
+            return self.stop('receiver_'+code if re.fullmatch('[a-z_]{1,48}',code) else 'receiver')
+        if receiver is None:return self.stop('receiver_unavailable')
+        before=CompareGarage(seed.sdk,self.emit).sample(world,engine,None)
+        if before.get('bindings',{}).get('SeqAct_Interp_3',{}).get('position')!=0:
+            return self.stop('garage_already_moved')
+        self.garage_before=before
+        self.emit(garage_event='before',garage=before)
+        if self.check:
+            if not lt_activation(receiver,world,self.emit):return self.stop('receiver_refused')
+        else:
+            tracker.RunMissionCustomEvent(mission,receiver.EventName)
+        self.emit(garage_event='returned')
+        self.timer=world.TimeSeconds+10
+
+    def refresh(self,world,engine):
+        # Keep the asset loaded. Test whether the engine dispatches the missing
+        # map events on reattachment with an already validated journal.
+        if (world.IsPreparingMapChange() or iw_call(world,'IsInSeamlessTravel') is not False
+                or int(world.GRI.GetCurrPlaythrough())!=2 or len(world.StreamingLevels)!=7
+                or world.CommittedPersistentLevel is not None):
+            return self.stop('refresh_state')
+        layer,=[x for x in world.StreamingLevels if str(iw_get(x,'PackageName'))=='Interlude_Dynamic']
+        if (layer.LoadedLevel is None or layer.bIsRequestingUnloadAndRemoval is not False
+                or layer.bShouldBeLoaded is not True):
+            return self.stop('lost_dynamic')
+        if self.refresh_phase=='new':
+            if layer.bIsVisible is not True or layer.bShouldBeVisible is not True:
+                return self.stop('hidden_dynamic')
+            self.emit(refresh='before',garage=CompareGarage(self.seed.sdk,self.emit).sample(world,engine,None))
+            self.refresh_phase='hiding'
+            self.dynamic=layer
+            self.since=time.monotonic()
+            layer.bShouldBeVisible=False
+            return False
+        if time.monotonic()-self.since>30:return self.stop('refresh_timeout')
+        if self.refresh_phase=='hiding':
+            if self.dynamic!=layer or layer.bShouldBeVisible is not False:return self.stop('refresh_changed')
+            if layer.bIsVisible is not False:return False
+            layer.bShouldBeVisible=True
+            self.dynamic=None
+            self.emit(refresh='hidden',loaded=True)
+            self.refresh_phase='showing'
+            return False
+        if layer.bShouldBeVisible is not True:return self.stop('refresh_changed')
+        if layer.bIsVisible is not True:return False
+        if self.refresh_phase=='showing':
+            self.emit(refresh='visible')
+            self.refresh_phase='settling'
+            self.timer=world.TimeSeconds+6
+            return False
+        if sum(iw_get(x,'bShouldBeVisible') is True and iw_get(x,'bIsVisible') is True
+               and iw_get(x,'LoadedLevel') is not None for x in world.StreamingLevels)!=6:
+            return self.stop('refresh_incomplete')
+        self.emit(refresh='after',garage=CompareGarage(self.seed.sdk,self.emit).sample(world,engine,None))
+        return True
 
     def finish_map(self,world,engine,event,tracker):
         seed=self.seed
         if not (seed.verified and seed.accepted and tracker.bDataValidated):
             return self.stop('changed_on_load')
         if self.stations is not None:
-            if (not lt_empty(world,engine,seed,'interlude_p')
+            if (not lt_empty(world,engine,seed,self.itinerary[self.leg].lower())
                     or not lt_stations(world.GRI,self.stations,self.emit,True,seed.sdk,self.complete)):
                 return self.stop('station_check')
         self.phase='mapped'
         self.emit(confirmed=True,streaming=len(world.StreamingLevels),event=event)
-        self.timer=world.TimeSeconds+9
+        self.timer=world.TimeSeconds+(13 if self.route else 9)
+
+    def next_leg(self,world,engine,package):
+        # Map names are fixed by the experiment. No player or terminal event
+        # can trigger a trip. Never reuse SDK objects across a world change.
+        seed=self.seed
+        if (not self.route or package!=self.itinerary[self.leg].lower()
+                or not lt_empty(world,engine,seed,package) or world.CommittedPersistentLevel is not None
+                or world.IsPreparingMapChange() or iw_call(world,'IsInSeamlessTravel') is not False
+                or not seed.verified or not world.GRI.MissionTracker.bDataValidated
+                or int(world.GRI.GetCurrPlaythrough())!=2):
+            return self.stop('unsafe_route')
+        if package=='interlude_p':
+            self.emit(garage=CompareGarage(seed.sdk,self.emit).sample(world,engine,None))
+        if self.leg==0 and globals().get('LAN') is not None:
+            # Inspect a disposable settings object only, without creating or
+            # advertising a session while the world is about to be replaced.
+            try:
+                cls=seed.sdk.find_class('WillowGame.WillowOnlineGameSettings')
+                owner=iw_get(world.Game,'GameInterface') or world.Game.OnlineSub.GameInterface
+                tmp=seed.sdk.construct_object(cls,owner)
+                if str(tmp.Class.Name)=='WillowOnlineGameSettings' and not str(tmp.Name).startswith('Default__'):
+                    LAN.configure_campaign(world,engine,tmp)
+            except Exception as exc:self.emit(announcement_probe=type(exc).__name__)
+        if package=='sanctuaryair_p' and any(x.bIsVisible is not True or x.LoadedLevel is None
+                                             for x in lt_air_layers(world)):
+            return self.stop('lost_layers')
+        self.emit(route_leg=package,local=len(engine.GamePlayers),players=world.Game.NumPlayers,
+                  missions=len(world.GRI.MissionTracker.MissionList),stations=len(world.GRI.FastTravelLocations),
+                  verified=seed.verified)
+        if self.leg+1==len(self.itinerary):
+            self.phase='route_done'
+            self.emit(route_done=True)
+            return
+        self.leg+=1
+        self.phase='travel'
+        seed.attempted=False
+        self.timer=self.prev=self.layers=None
+        destination=self.itinerary[self.leg]
+        self.emit(request='ServerTravel',destination=destination)
+        world.ServerTravel(destination+'?dedicated=true?bIsLanMatch=true?MaxPlayers=1',True,False)

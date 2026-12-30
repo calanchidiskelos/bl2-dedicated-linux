@@ -142,7 +142,7 @@ class WorldSeed:
         extra={}
         if self.complete:
             no_active=active is None and field is None
-            self.verified=bool(self.verified and subsets==len(defs)==len(tracker.MissionList)
+            self.verified=bool(self.verified and subsets==stages==len(defs)==len(tracker.MissionList)
                                and no_active and iw_get(tracker,'bDataValidated') is True)
             extra=dict(no_active=no_active,subsets=subsets,complete=True,mismatches=mismatches)
             differs=differs[:5]

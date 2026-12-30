@@ -7,7 +7,7 @@ from unittest.mock import Mock,patch
 
 import lab
 from init_watch import iw_interlude
-from loader_trial import LoaderTrial,lt_empty,lt_stations
+from loader_trial import LoaderTrial,lt_empty,lt_stations,lt_garage_moved,lt_activation
 from world_seed import WorldSeed
 
 
@@ -149,6 +149,237 @@ class LoaderTests(unittest.TestCase):
         self.seed.apply.assert_not_called()
         self.world.ServerTravel.assert_not_called()
 
+    def route_setup(self):
+        self.seed.seed.update(complete=True,missions=[{}]*287)
+        stations=['s'+str(i) for i in range(73)]
+        self.world.GRI.FastTravelLocations=stations
+        self.probe=LoaderTrial(self.probe.path,self.seed,stations,route=True)
+        self.commit()
+        self.world.TimeSeconds+=14
+        self.poll()
+
+    def air(self,visible=True):
+        return [Obj(PackageName='SanctuaryAir_'+x,bShouldBeLoaded=visible,bShouldBeVisible=visible,
+            LoadedLevel=Obj() if visible else None,bIsVisible=visible,bIsRequestingUnloadAndRemoval=False)
+            for x in ('Audio','Combat','Dynamic','FX','Light','Side')]
+
+    @patch('loader_trial.lt_stations',return_value=True)
+    def test_round_trip_empty_never_enters_admission_phase(self,_):
+        self.route_setup()
+        self.assertEqual(self.probe.phase,'travel')
+        self.assertEqual(self.world.ServerTravel.call_count,2)
+        self.poll() # Late event on The Dust cannot trigger another trip.
+        self.assertEqual(self.world.ServerTravel.call_count,2)
+        self.world.ServerTravel.assert_called_with('SanctuaryAir_P?dedicated=true?bIsLanMatch=true?MaxPlayers=1',True,False)
+        for pkg in ('SanctuaryAir_P','Interlude_P'):
+            self.world._path_name=lambda:pkg+'.TheWorld'
+            self.world.StreamingLevels=self.air() if pkg=='SanctuaryAir_P' else [1]
+            self.world.GRI.MissionTracker.bDataValidated=False
+            self.poll()
+            self.assertEqual(self.probe.phase,'mapped')
+            self.world.TimeSeconds+=14
+            self.poll()
+        self.poll()
+        self.assertEqual(self.probe.phase,'route_done')
+        self.assertEqual(self.world.ServerTravel.call_count,3)
+        self.world.ServerTravel.assert_called_with('Interlude_P?dedicated=true?bIsLanMatch=true?MaxPlayers=1',True,False)
+        self.world.PrepareMapChange.assert_not_called()
+        self.world.CommitMapChange.assert_not_called()
+
+    @patch('loader_trial.lt_stations',return_value=True)
+    def test_sanctuary_requires_all_known_layers_and_explicit_visibility(self,_):
+        self.route_setup()
+        self.world._path_name=lambda:'SanctuaryAir_P.TheWorld'
+        self.world.StreamingLevels=self.air(False)
+        self.poll()
+        self.assertTrue(all(x.bShouldBeVisible and x.bShouldBeLoaded for x in self.world.StreamingLevels))
+        self.poll()
+        self.assertEqual(self.probe.phase,'travel')
+        for layer in self.world.StreamingLevels:
+            layer.bIsVisible=True
+            layer.LoadedLevel=Obj()
+        self.poll()
+        self.assertEqual(self.probe.phase,'mapped')
+
+    @patch('loader_trial.lt_stations',return_value=True)
+    def test_no_partial_requests_if_air_layout_differs(self,_):
+        self.route_setup()
+        self.world._path_name=lambda:'SanctuaryAir_P.TheWorld'
+        self.world.StreamingLevels=self.air(False)
+        self.world.StreamingLevels[-1].PackageName='Other'
+        self.poll()
+        self.assertTrue(self.probe.failed)
+        self.assertFalse(any(x.bShouldBeLoaded or x.bShouldBeVisible for x in self.world.StreamingLevels))
+
+    @patch('loader_trial.lt_stations',return_value=True)
+    def test_round_trip_stops_on_player(self,_):
+        self.route_setup()
+        self.world._path_name=lambda:'SanctuaryAir_P.TheWorld'
+        self.world.Game.NumPlayers=1
+        self.poll()
+        self.assertTrue(self.probe.failed)
+        self.assertEqual(self.world.ServerTravel.call_count,2)
+
+    def test_route_requires_completed_world(self):
+        with self.assertRaises(ValueError):
+            LoaderTrial(self.probe.path,self.seed,None,route=True)
+
+    def test_route_cli_denies_guests_and_conflicting_probes(self):
+        for mode in ('--guest','--campaign-guest','--listen-guest','--first-layer','--defer-scenes'):
+            with self.subTest(mode=mode),patch('sys.argv',['lab.py','.','steam-travel',
+                    '--completed-world','--route-check',mode]):
+                with self.assertRaisesRegex(SystemExit,'Route check'):lab.main()
+
+    def refresh_setup(self):
+        self.seed.seed.update(complete=True,missions=[{}]*287)
+        self.probe=LoaderTrial(self.probe.path,self.seed,['s'+str(i) for i in range(73)],refresh_dynamic=True)
+        self.poll()
+        self.world._path_name=lambda:'Interlude_P.TheWorld'
+        self.world.StreamingLevels=[
+            Obj(PackageName='Interlude_'+x,bShouldBeVisible=x!='Px',bShouldBeLoaded=x!='Px',
+                LoadedLevel=Obj(),bIsVisible=x!='Px',bIsRequestingUnloadAndRemoval=False)
+            for x in ('Px','Combat','Dynamic','Audio','Light','FX','Skybox')]
+        self.poll()
+        self.world.TimeSeconds+=10
+        self.poll()
+        return self.world.StreamingLevels[2]
+
+    @patch('loader_trial.lt_stations',return_value=True)
+    def test_dynamic_visibility_is_restored_and_journal_rechecked(self,stations):
+        layer=self.refresh_setup()
+        self.assertFalse(layer.bShouldBeVisible)
+        self.assertTrue(layer.bShouldBeLoaded)
+        self.assertTrue(self.world.StreamingLevels[1].bShouldBeVisible)
+        self.poll()
+        self.assertEqual(self.probe.refresh_phase,'hiding')
+        layer.bIsVisible=False
+        self.poll()
+        self.assertTrue(layer.bShouldBeVisible)
+        self.assertTrue(layer.bShouldBeLoaded)
+        layer.bIsVisible=True
+        self.poll()
+        self.assertEqual(self.probe.phase,'mapped')
+        self.world.TimeSeconds+=7
+        self.poll()
+        self.assertEqual(self.probe.phase,'retained')
+        self.assertEqual(stations.call_count,2)
+        self.assertEqual(self.seed.snapshot.call_count,2)
+
+    @patch('loader_trial.lt_stations',return_value=True)
+    def test_dynamic_layer_restored_on_error(self,_):
+        layer=self.refresh_setup()
+        self.world.GRI.MissionTracker.bDataValidated=False
+        self.poll()
+        self.assertTrue(self.probe.failed)
+        self.assertTrue(layer.bShouldBeVisible)
+
+    def test_refresh_cli_requires_empty_baseline(self):
+        for mode in ('--guest','--campaign-guest','--listen-guest','--first-layer','--defer-scenes','--route-check'):
+            with self.subTest(mode=mode),patch('sys.argv',['lab.py','.','steam-travel',
+                    '--completed-world','--refresh-dynamic',mode]):
+                with self.assertRaisesRegex(SystemExit,'Dynamic refresh'):lab.main()
+
+    def test_listing_excludes_all_guest_and_route_modes(self):
+        for mode in ('--guest','--campaign-guest','--listen-guest','--first-layer','--defer-scenes','--route-check'):
+            with self.subTest(mode=mode),patch('sys.argv',['lab.py','.','steam-travel',
+                    '--completed-world','--listing-only',mode]):
+                with self.assertRaisesRegex(SystemExit,'Listing only'):lab.main()
+
+    def test_garage_requires_standalone_completed_world(self):
+        for mode in ('--guest','--campaign-guest','--listen-guest','--first-layer','--defer-scenes',
+                     '--route-check','--listing-only','--refresh-dynamic'):
+            with self.subTest(mode=mode),patch('sys.argv',['lab.py','.','steam-travel',
+                    '--completed-world','--garage-event',mode]):
+                with self.assertRaisesRegex(SystemExit,'Garage event'):lab.main()
+
+    def test_map_receiver_requires_positive_test_and_valid_signature(self):
+        fields=[Obj(Name=n,Class=Obj(Name=c+'Property'),PropertyFlags=128,
+                    PropertyClass=Obj(_path_name=lambda:'Engine.Actor')) for n,c in
+                    [('InOriginator','Object'),('InInstigator','Object'),('bTest','Bool'),('ReturnValue','Bool')]]
+        fn=Obj(_path_name=lambda:'Engine.SequenceEvent:CheckActivate',_properties=lambda:fields)
+        target=Obj(CheckActivate=Mock(_func=fn,return_value=False),ActivateCount=0,
+                   bEnabled=True,bActive=False,bRegistered=True)
+        self.assertFalse(lt_activation(target,self.world,Mock()))
+        target.CheckActivate.assert_called_once_with(self.world,None,True)
+        target.CheckActivate.reset_mock()
+        target.CheckActivate.return_value=True
+        with patch.object(fields[2],'Name','Wrong'):
+            self.assertFalse(lt_activation(target,self.world,Mock()))
+            target.CheckActivate.assert_not_called()
+        self.assertTrue(lt_activation(target,self.world,Mock()))
+        self.assertEqual(target.CheckActivate.call_count,2)
+        target.CheckActivate.assert_called_with(self.world,None,False)
+
+    def garage_start(self):
+        self.seed.seed.update(complete=True,missions=[{}]*287)
+        stations=['s'+str(i) for i in range(73)]
+        self.world.GRI.FastTravelLocations=stations
+        self.probe=LoaderTrial(self.probe.path,self.seed,stations,garage=True)
+        self.commit()
+        self.world.TimeSeconds+=10
+        mission=Obj(_path_name=lambda:'GD_Episode06.M_Ep6_RescueRoland')
+        self.seed.snapshot.return_value=[mission]
+        tracker=self.world.GRI.MissionTracker
+        tracker.GetMissionStatus=Mock(return_value=4)
+        fn=Obj(_path_name=lambda:'WillowGame.MissionTracker:RunMissionCustomEvent',_properties=lambda:[
+            Obj(Name='Mission',Class=Obj(Name='ObjectProperty'),PropertyFlags=128,
+                PropertyClass=Obj(_path_name=lambda:'WillowGame.MissionDefinition')),
+            Obj(Name='EventName',Class=Obj(Name='NameProperty'),PropertyFlags=128)])
+        tracker.RunMissionCustomEvent=Mock(_func=fn)
+        return mission,tracker
+
+    @staticmethod
+    def doors(pos,left,right):
+        keys=['InterpActor_12','InterpActor_21']
+        return dict(bindings={'SeqAct_Interp_3':dict(doors=keys,position=pos)},
+                    doors={k:dict(xyz=[0,0,z],rotation=[0,0,0]) for k,z in zip(keys,(left,right))})
+
+    def test_requires_movement_of_both_doors_and_animation(self):
+        start=self.doors(0,0,0)
+        for item in ({},self.doors(1,0,20),self.doors(0,10,20),self.doors(1,1,1)):
+            self.assertFalse(lt_garage_moved(start,item))
+        self.assertTrue(lt_garage_moved(start,self.doors(1,20,20)))
+
+    @patch('loader_trial.lt_stations',return_value=True)
+    def test_event_once_followed_by_station_journal_and_motion_checks(self,stations):
+        mission,tracker=self.garage_start()
+        with patch('loader_trial.cg_receiver',return_value=Obj(EventName='test_event')), \
+                patch('loader_trial.CompareGarage.sample',side_effect=[self.doors(0,0,0),self.doors(1,10,20)]):
+            self.poll()
+            self.poll()
+            self.assertEqual(self.probe.phase,'mapped')
+            self.world.TimeSeconds+=11
+            self.poll()
+            self.poll()
+        tracker.RunMissionCustomEvent.assert_called_once_with(mission,'test_event')
+        self.assertEqual(stations.call_count,2)
+        self.assertEqual(self.seed.snapshot.call_count,3)
+        self.assertEqual(self.probe.phase,'retained')
+
+    @patch('loader_trial.lt_stations',return_value=True)
+    def test_event_refused_when_mission_not_complete(self,_):
+        _,tracker=self.garage_start()
+        tracker.GetMissionStatus.return_value=1
+        self.poll()
+        self.assertTrue(self.probe.failed)
+        tracker.RunMissionCustomEvent.assert_not_called()
+
+    @patch('loader_trial.lt_stations',return_value=True)
+    def test_event_not_retried_on_ambiguous_receiver(self,_):
+        _,tracker=self.garage_start()
+        with patch('loader_trial.cg_receiver',side_effect=ValueError('garage_unique')) as receiver:
+            self.poll()
+            self.poll()
+        self.assertEqual(receiver.call_count,1)
+        self.assertTrue(self.probe.failed)
+        tracker.RunMissionCustomEvent.assert_not_called()
+
+    @patch('loader_trial.lt_stations',side_effect=[True,False])
+    def test_route_cannot_depart_when_entries_disappear(self,stations):
+        self.route_setup()
+        self.assertTrue(self.probe.failed)
+        self.world.ServerTravel.assert_called_once()
+
     def test_early_restoration_requires_all_layers_before_readiness(self):
         self.probe.first_layer=True
         self.poll()
@@ -253,6 +484,23 @@ class LoaderTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit,'Completed world|Deferred layers|First layer'):lab.main()
 
 
+class AnnouncementTests(unittest.TestCase):
+    def test_require_two_consistent_active_readbacks_on_new_session(self):
+        from steam_session import announcement_ready
+        data=dict(level=50,mode=2,verified=True)
+        rows=[dict(action='campaign_before'),dict(action='campaign_after',campaign=data),
+              dict(action='request'),dict(action='returned',accepted=True),
+              dict(status='active',campaign=data,t=12.),dict(status='active',campaign=data,t=15.)]
+        self.assertTrue(announcement_ready(rows,50))
+        for i in range(len(rows)):
+            self.assertFalse(announcement_ready(rows[:i]+rows[i+1:],50))
+        for key,bad in [('mode',0),('level',0),('level',51),('verified',1)]:
+            with patch.dict(rows[-1],campaign=dict(data,**{key:bad})):
+                self.assertFalse(announcement_ready(rows,50))
+        self.assertFalse(announcement_ready(rows+[rows[-1]],50))
+        self.assertFalse(announcement_ready(rows,51))
+
+
 class StationTests(unittest.TestCase):
     def setUp(self):
         self.names=['Interlude','Sanctuary']
@@ -333,6 +581,11 @@ class StationTests(unittest.TestCase):
         self.assertTrue(lt_stations(self.gri,names,sink,True,self.sdk,True))
         sink.assert_any_call(registered=73)
         self.assertEqual(self.gri.AddFastTravelLocation.call_count,72)
+        self.assertFalse(lt_stations(self.gri,names,Mock(),False,self.sdk,True))
+        self.gri.FastTravelLocationsBitfield=[255]*9+[1]+[0]*6
+        self.assertTrue(lt_stations(self.gri,names,Mock(),False,self.sdk,True))
+        with patch.object(self.gri.IsStationInList,'return_value',False):
+            self.assertFalse(lt_stations(self.gri,names,Mock(),True,self.sdk,True))
         self.gri.AddFastTravelLocation.reset_mock()
         self.catalog[-2]=place('GD_Sage_FastTravel','Sanctuary')
         self.assertFalse(lt_stations(self.gri,names,Mock(),True,self.sdk,True))

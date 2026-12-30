@@ -1,7 +1,58 @@
 """Offline evidence checks using synthetic log lines and game observations."""
 import unittest
 
-from evidence import assess, content_enumerated, exit_status, lan_ready, menu_observed, campaign_ready
+from evidence import assess, content_enumerated, exit_status, lan_ready, menu_observed, campaign_ready, route_ready
+
+
+class EmptyRouteReadiness(unittest.TestCase):
+    def setUp(self):
+        maps = ('Interlude_P', 'SanctuaryAir_P', 'Interlude_P')
+        self.steps = [dict(route_leg=name.lower(), verified=True, local=0, players=0,
+                           missions=287, stations=73) for name in maps] + [dict(route_done=True)]
+        self.records = [dict(world=name, event='Engine.GameInfo:Timer', seconds=t,
+                             game='WillowCoopGameInfo', level=None, net=1, local=0,
+                             players=0, limit=1, identities=0, loading=0, streaming=7)
+                        for name in maps for t in (2, 4)]
+
+    def test_requires_steps_and_independent_world_clocks(self):
+        self.assertTrue(route_ready(self.steps, self.records))
+        for i in range(len(self.steps)):
+            self.assertFalse(route_ready(self.steps[:i] + self.steps[i+1:], self.records))
+        for i in range(len(self.records)):
+            self.assertFalse(route_ready(self.steps, self.records[:i] + self.records[i+1:]))
+        for bad in (None, {}, [None], [dict(error='aborted')]):
+            self.assertFalse(route_ready(bad, self.records))
+            self.assertFalse(route_ready(self.steps, bad))
+
+    def test_transition_worlds_are_not_destinations(self):
+        transit = dict(self.records[0], world='Loader', streaming=0)
+        start = [dict(event='init'), dict(transit, world='MenuMap', identities=None),
+                 dict(event='server_travel_requested'), dict(event='server_travel_returned'), transit]
+        rows = start + self.records[:2] + [dict(transit, world='ExampleEntry')] + self.records[2:]
+        self.assertTrue(route_ready(self.steps, rows))
+        self.assertFalse(route_ready(self.steps, rows + [transit]))
+        self.assertFalse(route_ready(self.steps, [dict(transit, players=1)] + rows))
+        self.assertFalse(route_ready(self.steps, self.records[:1] + [transit] + self.records[1:]))
+
+    def test_no_incomplete_or_reused_leg_evidence(self):
+        bad = dict(route_leg='interlude_p', verified=1, players=1, local=False, missions=286, stations=72)
+        for key, value in bad.items():
+            steps = self.steps.copy()
+            steps[1] = dict(steps[1], **{key: value})
+            self.assertFalse(route_ready(steps, self.records))
+        for extra in (dict(error='lost_map'), self.steps[0], self.steps[-1]):
+            self.assertFalse(route_ready([extra] + self.steps, self.records))
+            self.assertFalse(route_ready(self.steps + [extra], self.records))
+        self.assertFalse(route_ready(self.steps[:-1] + [dict(route_done=1)], self.records))
+
+    def test_reject_stale_clock_or_guest_in_any_leg(self):
+        bad = dict(game='Other', world='MenuMap', net=2, identities=1, local=1, players=True,
+                   limit=2, level='Loader', loading=1, streaming=0, event='Engine.GameInfo:Login')
+        for i in (1, 3, 5):
+            for key, value in list(bad.items()) + [('seconds', s) for s in (2, 1, None, float('nan'), float('inf'))]:
+                rows = self.records.copy()
+                rows[i] = dict(rows[i], **{key: value})
+                self.assertFalse(route_ready(self.steps, rows))
 
 
 class CampaignReadiness(unittest.TestCase):

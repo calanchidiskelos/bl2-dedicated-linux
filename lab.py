@@ -35,6 +35,11 @@ def main():
     cli.add_argument('--compare-init',action='store_true',help='Collect comparable startup, AI and dialogue observations on Interlude')
     cli.add_argument('--via-loader',action='store_true',help='Dedicated Interlude via a private Loader world')
     cli.add_argument('--completed-world',action='store_true',help='Test a completed UVHM campaign on Interlude, including visited stations')
+    cli.add_argument('--route-check',action='store_true',help='Empty completed world only. Try ServerTravel to SanctuaryAir and back')
+    cli.add_argument('--refresh-dynamic',action='store_true',help='Empty completed world only. Reattach the loaded Dynamic layer after the journal')
+    cli.add_argument('--listing-only',action='store_true',help='Inspect the completed campaign from one LAN browser, without gameplay traffic')
+    cli.add_argument('--garage-event',action='store_true',help='Empty completed world only. Request the unique Roland garage event once')
+    cli.add_argument('--garage-check',action='store_true',help='Empty completed world only. Check the original map receiver before activation')
     cli.add_argument('--first-layer',action='store_true',help='Initialize the journal after the first visible sublevel')
     cli.add_argument('--defer-scenes',action='store_true',help='Defer Combat and Dynamic activation until the completed journal is restored')
     cli.add_argument('--station-check',action='store_true',help='Test visited stations in the disposable empty Loader trial')
@@ -45,6 +50,19 @@ def main():
     cli.add_argument('--instant-bullets',action='store_true',help='Try the stock hit scan pathway only for bullets fired by the verified guest')
     cli.add_argument('--map', dest='target', choices=['Interlude_P','Glacial_P','SouthernShelf_P','Sanctuary_P'], default='Interlude_P')
     opt = cli.parse_args()
+    need(not (opt.garage_check and opt.garage_event),'Select one garage experiment')
+    if opt.garage_check:opt.garage_event=True
+    need(not opt.garage_event or (opt.completed_world and not (opt.route_check or opt.refresh_dynamic
+         or opt.first_layer or opt.defer_scenes or opt.listing_only or opt.guest or opt.campaign_guest or opt.listen_guest)),
+         'Garage event requires a standalone empty completed world')
+    need(not opt.listing_only or (opt.completed_world and not (opt.route_check or opt.first_layer
+         or opt.defer_scenes or opt.guest or opt.campaign_guest or opt.listen_guest)),
+         'Listing only requires an empty completed world')
+    need(not opt.refresh_dynamic or (opt.completed_world and not (opt.route_check or opt.first_layer
+         or opt.defer_scenes or opt.guest or opt.campaign_guest or opt.listen_guest)),
+         'Dynamic refresh needs an empty completed world')
+    need(not opt.route_check or (opt.completed_world and not (opt.first_layer or opt.defer_scenes
+         or opt.guest or opt.campaign_guest or opt.listen_guest)), 'Route check needs an empty completed world')
     need(not opt.defer_scenes or (opt.completed_world and not opt.first_layer and not opt.campaign_guest),
          'Deferred layers need an empty completed world')
     need(not opt.completed_world or (opt.via_loader and opt.join_flow=='selection'
@@ -116,6 +134,7 @@ def main():
     need(steam or opt.target=='Interlude_P','Only Steam trials accept a custom map')
     need((game/'WillowGame/CookedPCConsole'/(opt.target+'.upk')).is_file(), 'Missing map')
     if opt.via_loader:need((game/'WillowGame/CookedPCConsole/Loader.upk').is_file(),'Missing Loader')
+    if opt.route_check:need((game/'WillowGame/CookedPCConsole/SanctuaryAir_P.upk').is_file(),'Missing SanctuaryAir')
     need((proton/'bin/wine').is_file() and (base/'os/usr/lib/i386-linux-gnu/ld-linux.so.2').is_file(), 'Missing Proton or i386 runtime')
     need(int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text())[1])>=4500*1024, 'Defer while VM memory is low')
     need((HERE/'inside.py').is_file(), 'Incomplete probe')
@@ -178,6 +197,11 @@ def main():
         if opt.compare_init:env['BL2_COMPARE_INIT']='1'
         if opt.via_loader:env['BL2_VIA_LOADER']='1'
         if opt.completed_world:env['BL2_COMPLETED_WORLD']='1'
+        if opt.route_check:env['BL2_ROUTE_CHECK']='1'
+        if opt.refresh_dynamic:env['BL2_REFRESH_DYNAMIC']='1'
+        if opt.listing_only:env['BL2_LISTING_ONLY']='1'
+        if opt.garage_event:env['BL2_GARAGE_EVENT']='1'
+        if opt.garage_check:env['BL2_GARAGE_CHECK']='1'
         if opt.first_layer:env['BL2_FIRST_LAYER']='1'
         if opt.defer_scenes:env['BL2_DEFER_SCENES']='1'
         if opt.station_check:env['BL2_STATION_CHECK']='1'
@@ -198,7 +222,7 @@ def main():
             env['BL2_PRIVATE_BROADCAST']='1'
             bind(HERE/'broadcast.py','/broadcast.py')
         with_steam(base,apps,HERE,cmd,env,bind,need,opt.mode,opt.lan_ip,opt.reference_save)
-        if opt.guest:
+        if opt.guest or opt.listing_only:
             peer=HERE/'peer-runtime'
             peer.mkdir(mode=0o700,exist_ok=True)
             need(peer.resolve()==peer and peer.stat().st_uid==os.getuid()
@@ -218,7 +242,7 @@ def main():
     run=['/usr/bin/systemd-run','--user','--scope','--unit=bl2-dedicated-lab',
          '--property=CPUQuota='+('200%' if steam else '100%'),'--property=CPUWeight=10','--property=IOWeight=10',
          '--property=MemoryMax='+('4096M' if steam else '2048M'),'--property=MemorySwapMax=0','--property=TasksMax=720',
-         '/usr/bin/timeout','--kill-after=4s','2280s' if opt.listen_guest else '860s' if opt.guest else '330s' if opt.menu_view else '250s' if steam else '145s',*cmd]
+         '/usr/bin/timeout','--kill-after=4s','2280s' if opt.listen_guest else '860s' if opt.guest else '420s' if opt.listing_only else '330s' if opt.menu_view else '250s' if steam else '145s',*cmd]
     return subprocess.run(run,stdin=subprocess.DEVNULL).returncode
 if __name__=='__main__':
     sys.path.insert(0,str(HERE))

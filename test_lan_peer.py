@@ -4,7 +4,9 @@ import socket
 import struct
 import threading
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import MagicMock, patch, call
 
 import lan_peer
 
@@ -39,6 +41,108 @@ class PeerTests(unittest.TestCase):
         for enabled, header in [(False,0x8001),(True,0x8000),(True,0x9001),(True,0x4001)]:
             with self.assertRaises(ValueError):
                 list(lan_peer.frames(bytearray(struct.pack('!H',header)),enabled))
+
+
+class SearchOnlyTests(unittest.TestCase):
+    """Drive the framing and selector loop without binding a network interface."""
+    def test_requires_discovery_before_any_socket(self):
+        with patch.object(socket,'socket') as create:
+            for fn,args in [(lan_peer.play,(None,10,None)),(lan_peer.serve,(None,10,None)),
+                            (lan_peer.listen,(10,None))]:
+                with self.assertRaises(ValueError):
+                    fn(*args,search_only=True)
+            create.assert_not_called()
+
+    def test_listener_only_reports_success_from_forwarding_and_removes_endpoint(self):
+        conn=MagicMock()
+        conn.getsockopt.return_value=struct.pack('3i',1,1000,1000)
+        listener=MagicMock()
+        listener.__enter__.return_value=listener
+        listener.accept.return_value=(conn,None)
+        with patch.object(socket,'if_nameindex',return_value=[(1,'lo')]), \
+                patch.object(os,'getuid',return_value=1000),patch.object(lan_peer,'ENDPOINT') as path, \
+                patch.object(socket,'socket',return_value=listener), \
+                patch.object(lan_peer.selectors,'DefaultSelector'),patch.object(lan_peer,'play') as play:
+            path.parent.stat.return_value=SimpleNamespace(st_mode=0o700,st_uid=1000)
+            deadline=time.monotonic()+1
+            emit=MagicMock()
+            play.side_effect=[True,False,OSError()]
+            for expected in [True,False,False]:
+                self.assertIs(lan_peer.listen(deadline,emit,True,True,True),expected)
+                play.assert_called_with(conn,deadline,emit,True,True,True)
+            self.assertEqual(path.unlink.call_count,3)
+
+    def simulate(self,events,*,broadcast=False,deadline=60,search_only=True):
+        self.conn=MagicMock()
+        self.logs=[]
+        self.now=0
+        self.sockets=[]
+        def create(*args):
+            sock=MagicMock()
+            sock.__enter__.return_value=sock
+            self.sockets.append(sock)
+            return sock
+        def select(timeout):
+            self.now+=timeout
+            if not events:return []
+            index,data=events.pop(0)
+            if index is None:
+                self.conn.recv.return_value=data
+                obj=self.conn
+            else:
+                obj=self.sockets[index]
+                obj.recvfrom.return_value=data
+            key=SimpleNamespace(fileobj=obj,data=lan_peer.LAN)
+            return [(key,1)]
+        selector=MagicMock()
+        selector.select.side_effect=select
+        with patch.object(socket,'socket',side_effect=create), \
+                patch.object(lan_peer.selectors,'DefaultSelector') as factory, \
+                patch.object(time,'monotonic',side_effect=lambda:self.now):
+            factory.return_value.__enter__.return_value=selector
+            return lan_peer.play(self.conn,deadline,lambda **row:self.logs.append(row),
+                                 True,broadcast,search_only)
+
+    def test_drops_game_frames_and_times_out_twenty_seconds_after_first_reply(self):
+        accepted=self.simulate([(None,b'\x00\x02xy\x80\x01Q'),(0,(b'A',lan_peer.SEARCH)),
+                                (None,b'\x00\x01z\x80\x01P'),(0,(b'B',lan_peer.SEARCH))])
+        self.assertIs(accepted,True)
+        self.assertEqual(self.now,22)
+        self.assertEqual(len(self.sockets),1)
+        self.sockets[0].connect.assert_called_once_with(lan_peer.SEARCH)
+        self.assertEqual(self.sockets[0].send.call_args_list,[call(b'Q'),call(b'P')])
+        self.assertEqual(self.conn.sendall.call_args_list,[call(lan_peer.READY_LAN),
+            call(b'\x80\x01A'),call(b'\x80\x01B')])
+        self.assertEqual(self.logs[-2],dict(link='search_complete'))
+        self.assertEqual(self.logs[-1],dict(link='closed',to_game=0,from_game=0,to_search=2,from_search=2))
+
+    def test_broadcast_reply_never_opens_game_port_and_obeys_outer_deadline(self):
+        self.assertIs(self.simulate([(None,b'\x80\x01Q'),(2,(b'R',lan_peer.SEARCH))],
+                                    broadcast=True,deadline=8),True)
+        self.assertEqual(self.now,8)
+        self.assertEqual(len(self.sockets),3)
+        self.sockets[0].connect.assert_called_once_with(lan_peer.SEARCH)
+        for sock in self.sockets[1:]:
+            sock.connect.assert_not_called()
+            self.assertEqual(sock.bind.call_args.args[0][1],14001)
+
+    def test_only_confirm_forwarded_search_replies(self):
+        self.assertIs(self.simulate([(0,(b'A',lan_peer.SEARCH)),(None,b'\x00\x02xy\x80\x01Q'),
+                                     (0,(b'B',lan_peer.GAME)),(None,b'')]),False)
+        self.conn.sendall.assert_called_once_with(lan_peer.READY_LAN)
+        self.assertIs(self.simulate([(None,b'\x00\x01Y')]),False)
+        self.sockets[0].send.assert_not_called()
+        self.assertIs(self.simulate([(None,b'\x80\x01Q'),(0,(b'A',lan_peer.SEARCH)),(None,b'')]),True)
+
+    def test_normal_mode_still_relays_both_channels_without_shortening_deadline(self):
+        accepted=self.simulate([(None,b'\x00\x02xy\x80\x01Q'),(1,(b'A',lan_peer.SEARCH))],
+                               search_only=False)
+        self.assertIs(accepted,False)
+        self.assertEqual(self.now,60)
+        self.sockets[0].connect.assert_called_once_with(lan_peer.GAME)
+        self.sockets[0].send.assert_called_once_with(b'xy')
+        self.sockets[1].connect.assert_called_once_with(lan_peer.SEARCH)
+        self.sockets[1].send.assert_called_once_with(b'Q')
 
 
 def private_test(outer, discovery=False, broadcast=False):
