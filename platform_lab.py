@@ -108,6 +108,10 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
         if mode!='steam-travel':
             data=data.replace(b'Map=MenuMap.umap',b'Map='+env['BL2_LAB_LEVEL'].encode('ascii')+b'.umap')
         data=data.replace(b';LocalOptions=?listen',b'LocalOptions=?dedicated=true?bIsLanMatch=true?MaxPlayers=1')
+        if env.get('BL2_LOADER_TRANSITION')=='1':
+            need(env.get('BL2_GUEST_TRAVEL')=='1' and data.count(b'TransitionMap=ExampleEntry.umap')==1,
+                 'Unknown transition configuration')
+            data=data.replace(b'TransitionMap=ExampleEntry.umap',b'TransitionMap=Loader.umap')
         if lan_ip:
             driver=b'NetworkDevice=OnlineSubsystemSteamworks.IpNetDriverSteamworks'
             fallback=b'NetworkDevice=IpDrv.TcpNetDriver'
@@ -212,6 +216,13 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
                     f"\nLOADER_TRIAL = LoaderTrial(DEST.with_name('loader.jsonl'), WORLD_SEED, {stations!r}, "
                     f"first_layer={first!r}, defer={defer!r}, route={route!r}, refresh_dynamic={refresh_dynamic!r}, "
                     f"garage={garage!r}, check={check!r})")
+                if env.get('BL2_GUEST_TRAVEL')=='1':
+                    need(complete and not normal and route!=(env.get('BL2_CAMPAIGN_GUEST')=='1'),'Wrong travel mode')
+                    reconnect=env.get('BL2_RECONNECT')=='1'
+                    cleanup=env.get('BL2_EMPTY_CLEANUP')=='1'
+                    keep_lan=env.get('BL2_EMPTY_LAN_CHECK')=='1'
+                    source=source.replace('GUEST_TRAVEL = None',(here/'guest_travel.py').read_text()+
+                        f"\nGUEST_TRAVEL = GuestTravel(DEST.with_name('guest_travel.jsonl'), LOADER_TRIAL, reconnect={reconnect!r},cleanup={cleanup!r},keep_lan={keep_lan!r})")
             sensor=runtime/'travel.py'
             if mode=='steam-travel':
                 source=source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL']))

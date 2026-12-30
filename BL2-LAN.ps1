@@ -6,9 +6,12 @@
     .\BL2-LAN.ps1 -Login uculu@alias
 .EXAMPLE
     .\BL2-LAN.ps1 -Login uculu@alias -Port 2222
+.EXAMPLE
+    .\BL2-LAN.ps1 -Login uculu@alias -Reconnect
 .NOTES
     Usare una console Windows interattiva e un host SSH gia' verificato.
     Avviare il gioco normalmente con SHiFT. Attendere prima della ricerca LAN.
+    -Reconnect consente un solo cambio di porta del medesimo gioco dopo il viaggio.
     Ctrl+C interrompe la prova. Il limite complessivo e' di 12 minuti.
 #>
 [CmdletBinding()]
@@ -18,7 +21,9 @@ param(
     [string] $Login,
 
     [ValidatePattern('\A[1-9][0-9]{0,4}\z')]
-    [string] $Port
+    [string] $Port,
+
+    [switch] $Reconnect
 )
 
 Set-StrictMode -Version Latest
@@ -105,6 +110,40 @@ function Test-GamePort([int] $Number) {
     return $true
 }
 
+# Il limite parte dall'ultimo pacchetto del PC. Risposte tardive e reset
+# ripetuti non possono prolungarlo. La sessione SSH rimane la stessa.
+$handoff = @{ Until = 0.0; LastSend = 0.0; Used = $false }
+function Test-ReconnectWindow {
+    return ($Reconnect -and -not $handoff.Used -and $null -ne $peer -and
+        $sent -gt 0 -and $received -gt 0 -and -not $game.HasExited -and
+        $clock.Elapsed.TotalSeconds -lt ($handoff.LastSend + 40) -and
+        $clock.Elapsed.TotalSeconds -lt 715)
+}
+
+function Start-GameReconnect {
+    if (-not (Test-ReconnectWindow)) { return $false }
+    if ($handoff.Until -eq 0) {
+        $handoff.Until = $handoff.LastSend + 40
+        $cache.Remove($peer.Port)
+        Write-Host 'Porta del gioco chiusa. Attendo il ritorno di BL2 per massimo 40 secondi.'
+    }
+    return $true
+}
+
+function Test-ReplacementPort([int] $Candidate) {
+    if (-not (Test-ReconnectWindow) -or $Candidate -lt 1 -or $Candidate -gt 65535 -or
+        $Candidate -in @(7777, 14001, $peer.Port)) { return $false }
+    # Un'unica lettura locale, senza cache e senza filtro PID: la vecchia
+    # porta deve essere assente e la nuova deve avere un solo proprietario.
+    try {
+        $filter = 'LocalPort = {0} OR LocalPort = {1}' -f [int]$peer.Port, $Candidate
+        $rows = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName MSFT_NetUDPEndpoint -Filter $filter -ErrorAction Stop)
+    } catch { return $false }
+    return ($rows.Count -eq 1 -and $rows[0].LocalPort -eq $Candidate -and
+        $rows[0].LocalAddress -in @('0.0.0.0', '127.0.0.1') -and
+        $rows[0].OwningProcess -eq $game.Id -and (Test-ReconnectWindow))
+}
+
 # Riceve solo un broadcast prodotto dalla macchina locale e dal gioco.
 function Read-GameSearch([Net.Sockets.Socket] $Listener) {
     if (-not $Listener.Poll(0, [Net.Sockets.SelectMode]::SelectRead)) { return }
@@ -166,6 +205,10 @@ try {
     while ($clock.Elapsed.TotalSeconds -lt 715) {
         if ($game.HasExited) { Write-Host 'Gioco chiuso.'; break }
         $now = $clock.Elapsed.TotalSeconds
+        if ($handoff.Until -gt 0 -and $now -ge $handoff.Until) {
+            Write-Host 'BL2 non ha riaperto il collegamento in tempo.'
+            break
+        }
         if ($stage -eq 'ready') {
             if ($now -gt 90) { throw 'Il servizio non ha risposto entro 90 secondi.' }
         } elseif ($answers -eq 0) {
@@ -236,10 +279,23 @@ try {
                             $lastPacket = $clock.Elapsed.TotalSeconds
                             $receive = $udp.ReceiveAsync()
                             Write-Host 'Risposta LAN inoltrata. Se la partita compare, selezionala.'
-                        } elseif (-not $lan -and $null -ne $peer -and (Test-GamePort $peer.Port)) {
-                            [void]$udp.Send($buffer, $need, $peer)
-                            $received++
-                            $lastPacket = $clock.Elapsed.TotalSeconds
+                        } elseif (-not $lan -and $null -ne $peer -and $handoff.Until -eq 0) {
+                            if (Test-GamePort $peer.Port) {
+                                try {
+                                    [void]$udp.Send($buffer, $need, $peer)
+                                    $received++
+                                    $lastPacket = $clock.Elapsed.TotalSeconds
+                                } catch {
+                                    $problem = $_.Exception.GetBaseException()
+                                    if ($problem -isnot [Net.Sockets.SocketException] -or
+                                        $problem.SocketErrorCode -ne [Net.Sockets.SocketError]::ConnectionReset -or
+                                        -not (Start-GameReconnect)) { throw }
+                                    $dropped++
+                                }
+                            } else {
+                                [void](Start-GameReconnect)
+                                $dropped++
+                            }
                         } else { $dropped++ }
                         $stage = 'header'
                         $need = 2
@@ -293,6 +349,10 @@ try {
                 $problem = $_.Exception.GetBaseException()
                 if ($problem -is [Net.Sockets.SocketException] -and
                     $problem.SocketErrorCode -eq [Net.Sockets.SocketError]::ConnectionReset) {
+                    if (Start-GameReconnect) {
+                        $receive = $udp.ReceiveAsync()
+                        continue
+                    }
                     Write-Host 'Il gioco ha chiuso la porta UDP locale (10054).'
                     break
                 }
@@ -300,10 +360,23 @@ try {
             }
             $source = $packet.RemoteEndPoint
             $size = $packet.Buffer.Length
-            if ($size -lt 1 -or $size -gt 4096 -or $source.Port -eq 7777 -or
-                -not $source.Address.Equals($loop) -or
-                ($null -ne $peer -and -not $peer.Equals($source)) -or
-                -not (Test-GamePort $source.Port)) {
+            $valid = ($size -ge 1 -and $size -le 4096 -and $source.Port -ne 7777 -and
+                $source.Address.Equals($loop))
+            if ($valid -and $null -ne $peer -and -not $peer.Equals($source)) {
+                # La nuova sorgente puo' arrivare anche prima di un 10054.
+                $valid = Test-ReplacementPort $source.Port
+                if ($valid) {
+                    $cache.Remove($peer.Port)
+                    $cache.Remove($source.Port)
+                    $handoff.Used = $true
+                    $handoff.Until = 0.0
+                    $peer = $source
+                    Write-Host 'Nuova porta di BL2 verificata. Inoltro ripreso.'
+                }
+            } elseif ($valid) {
+                $valid = ($handoff.Until -eq 0 -and (Test-GamePort $source.Port))
+            }
+            if (-not $valid) {
                 $dropped++
                 $receive = $udp.ReceiveAsync()
                 continue
@@ -312,6 +385,7 @@ try {
                 $peer = $source
                 Write-Host 'Collegamento UDP del gioco rilevato.'
             }
+            $handoff.LastSend = $clock.Elapsed.TotalSeconds
             $receive = $null
             $isQuery = $false
         } else { continue }

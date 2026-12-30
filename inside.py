@@ -52,6 +52,27 @@ if 'BL2_JOIN_FLOW' in os.environ:
          and all(os.environ.get(key)=='1' for key in ('BL2_PRIVATE_BROADCAST','BL2_DISCOVERY',
                  'BL2_DLC_TRACE','BL2_WORLD_SEED','BL2_BEFORE_TRAVEL','BL2_INIT_COMPATIBILITY'))
          and 'BL2_REFRESH_CONTENT' not in os.environ,'Invalid join observation')
+if 'BL2_EMPTY_LAN_CHECK' in os.environ:
+    need(os.environ.get('BL2_RECONNECT')=='1' and os.environ.get('BL2_EMPTY_LAN_CHECK')=='1'
+         and os.environ.get('BL2_ROUTE_CHECK')=='1' and not Path('/run/bl2-peer').exists(),
+         'LAN retention is restricted to empty travel')
+if 'BL2_EMPTY_CLEANUP' in os.environ:
+    need(os.environ.get('BL2_RECONNECT')=='1' and os.environ.get('BL2_EMPTY_CLEANUP')=='1',
+         'Cleanup requires the reconnect experiment')
+if 'BL2_RECONNECT' in os.environ:
+    need(os.environ.get('BL2_GUEST_TRAVEL')=='1' and os.environ.get('BL2_RECONNECT')=='1'
+         and 'BL2_LOADER_TRANSITION' not in os.environ,'Invalid reconnect experiment')
+if 'BL2_LOADER_TRANSITION' in os.environ:
+    need(os.environ.get('BL2_GUEST_TRAVEL')=='1' and os.environ.get('BL2_LOADER_TRANSITION')=='1',
+         'Missing terminal trial')
+if 'BL2_GUEST_TRAVEL' in os.environ:
+    need(mode=='steam-travel' and os.environ.get('BL2_LAB_LEVEL')=='Interlude_P'
+         and all(os.environ.get(k)=='1' for k in ('BL2_GUEST_TRAVEL','BL2_COMPLETED_WORLD','BL2_VIA_LOADER',
+                  'BL2_EARLY_JOURNAL','BL2_PRIVATE_BROADCAST','BL2_COMPARE_INIT'))
+         and not any(k in os.environ for k in ('BL2_LISTEN_GUEST','BL2_LISTING_ONLY','BL2_DEFER_SCENES',
+                 'BL2_FIRST_LAYER','BL2_GARAGE_EVENT','BL2_REFRESH_DYNAMIC'))
+         and ((os.environ.get('BL2_ROUTE_CHECK')=='1') != (os.environ.get('BL2_CAMPAIGN_GUEST')=='1')),
+         'Invalid terminal trial')
 if os.environ.get('BL2_LISTING_ONLY')=='1':
     need(mode=='steam-travel' and Path('/run/bl2-peer').is_dir() and not Path('/run/bl2-seed').exists()
          and all(os.environ.get(k)=='1' for k in ('BL2_COMPLETED_WORLD','BL2_VIA_LOADER','BL2_DISCOVERY',

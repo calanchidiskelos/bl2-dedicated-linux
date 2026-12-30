@@ -1,4 +1,4 @@
-"""One-shot application in the empty world. Only observe after a guest joins."""
+"""One-shot journal for each new world. A validated journal is only observed."""
 
 if __name__=='world_seed':
     from init_watch import iw_interlude,iw_route,iw_get,iw_names,iw_scalar,iw_call,iw_func

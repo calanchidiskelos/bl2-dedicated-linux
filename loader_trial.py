@@ -90,7 +90,7 @@ def lt_empty(world,engine,seed,package):
 
 
 def lt_stations(gri,names,emit,apply,sdk,complete=False):
-    """Local empty trial only. Never clear a list or travel to the station."""
+    """New trial world or readback. Never clear a list or travel to the station."""
     wanted={x.casefold() for x in names}
     if not 1<=len(wanted)==len(names)<=128 or 'interlude' not in wanted:return False
     if complete and (len(names)!=73 or 'sanctuary' not in wanted):return False
@@ -416,6 +416,12 @@ class LoaderTrial:
             if not event.endswith(':Timer'):return
             if not lt_empty(world,engine,seed,package) or not tracker.bDataValidated:return self.stop('lost_map')
             if world.TimeSeconds<self.timer:return
+            trial=globals().get('GUEST_TRAVEL')
+            if self.route and getattr(trial,'keep_lan',False) and LAN.campaign_readbacks<2:
+                # The sensor samples game timers at variable intervals. Wait for
+                # the same two independent readbacks used by the guest launcher.
+                if world.TimeSeconds-self.timer>22:return self.stop('lan_readback_timeout')
+                return
             if self.refresh_dynamic and not self.refresh(world,engine):return
             if self.garage and self.garage_before is None:
                 return self.request_garage(world,engine,tracker)
@@ -539,7 +545,8 @@ class LoaderTrial:
             return self.stop('unsafe_route')
         if package=='interlude_p':
             self.emit(garage=CompareGarage(seed.sdk,self.emit).sample(world,engine,None))
-        if self.leg==0 and globals().get('LAN') is not None:
+        trial=globals().get('GUEST_TRAVEL')
+        if self.leg==0 and globals().get('LAN') is not None and not getattr(trial,'keep_lan',False):
             # Inspect a disposable settings object only, without creating or
             # advertising a session while the world is about to be replaced.
             try:
@@ -559,10 +566,20 @@ class LoaderTrial:
             self.phase='route_done'
             self.emit(route_done=True)
             return
+        if trial is not None and trial.reconnect:
+            if trial.phase!='dry' or self.leg!=0:return self.stop('reconnect_not_ready')
+            if trial.keep_lan and not trial.lan_verified(world,'departure'):
+                return self.stop('lan_not_ready')
+            self.phase='retained'
+            trial.depart(world,package)
+            return
         self.leg+=1
         self.phase='travel'
         seed.attempted=False
         self.timer=self.prev=self.layers=None
         destination=self.itinerary[self.leg]
         self.emit(request='ServerTravel',destination=destination)
+        if trial is not None:
+            if trial.phase!='dry':return self.stop('terminal_not_ready')
+            return trial.change_map(world,destination)
         world.ServerTravel(destination+'?dedicated=true?bIsLanMatch=true?MaxPlayers=1',True,False)

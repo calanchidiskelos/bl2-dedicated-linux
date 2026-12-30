@@ -1,5 +1,7 @@
 # BL2 Dedicated Linux
 
+**Stato del viaggio rapido** · Il client originale è rientrato automaticamente a Sanctuary in due prove. Entrambe le sessioni si sono interrotte dopo circa 60 secondi di simulazione nella nuova mappa. Il viaggio con ospite resta sperimentale e disattivato nel profilo ordinario della campagna completa. Vedi [misure e limiti del collaudo](VIAGGIO-OSPITE.md).
+
 ## Campagna completata e stazioni su The Dust
 
 Il profilo sperimentale `--completed-world` usa il diario di Cacciatore definitivo a livello OP0. Il salvataggio rimane fuori dal prefisso del gioco. Il lettore verifica l'integrità del file, estrae le missioni e le stazioni e lascia fuori inventario, dati personali e ricompense. I dati estratti e i registri restano nella directory di prova privata. Per riprodurre questo esperimento usare un proprio riferimento compatibile. L'archivio dei sorgenti non contiene il salvataggio.
@@ -17,7 +19,34 @@ python3 -B -I lab.py "$LAB" steam-travel --map Interlude_P \
 
 Il gioco verifica il diario anche nel mondo finale. La verifica richiede gli stati e i livelli delle missioni, i progressi, le serie di obiettivi e i sotto-obiettivi, la convalida del gestore e l'assenza di una missione selezionata. Il laboratorio legge due volte sia l'elenco delle stazioni sia il numero di bit attivi. Nel catalogo osservato due definizioni hanno nome breve `Cliffs`. Per quella collisione si sceglie la definizione di base. La sonda rifiuta ulteriori ambiguità. Le stazioni con `bSendOnly` ammettono solo partenze.
 
-**Limite del viaggio rapido con ospite.** Il terminale del client originale mostra Sanctuary e altre destinazioni. Confermare il viaggio verso Sanctuary ha causato un arresto di BL2 sulla VPS e la disconnessione dell'ospite. L'ultimo evento osservato è `CheckMapChangeConditions`. La posizione dell'errore nel modulo coincide con quella di due precedenti cambi mappa a server vuoto. L'ultimo evento da solo non identifica l'istruzione guasta. Evitare di confermare viaggi nelle prove con giocatori. Il server rimane sperimentale e isolato.
+**Viaggio nativo con ospite.** Il terminale del client originale mostra Sanctuary e altre destinazioni. Confermare il viaggio verso Sanctuary ha causato un arresto di BL2 sulla VPS e la disconnessione dell'ospite. L'ultimo evento osservato è `CheckMapChangeConditions`. La posizione dell'errore nel modulo coincide con quella di due precedenti cambi mappa a server vuoto. L'ultimo evento da solo non identifica l'istruzione guasta. Evitare di confermare viaggi con giocatori fuori dalla prova controllata seguente.
+
+### Viaggio sperimentale con un ospite
+
+Nella campagna completata con ospite, il profilo predefinito intercetta e blocca le richieste di viaggio al terminale per evitare l'arresto osservato. Anche con `--guest-travel` da solo la protezione rimane attiva. Le altre modalità e gli altri modi di cambiare zona restano fuori da questa verifica.
+
+Il profilo sperimentale `--guest-travel --terminal-reconnect` consente un solo tentativo a piedi da The Dust verso `SanctuaryAir_P`. Il server ricontrolla il personaggio e la campagna prima di avviare il cambio mappa con `bUseSeamlessTravel=False`. Il collegamento SSH può restare aperto mentre il gioco cambia connessione. Il laboratorio scarta il traffico in ingresso durante la pausa e richiede una nuova verifica del diario e delle stazioni prima di riaprire l'accesso.
+
+1. Aggiungere `--route-check --guest-travel --terminal-reconnect` al comando a vuoto. Attendere la chiusura del laboratorio. Proseguire solo con `terminal_ready`, `reopened` e `route_verified` veri.
+2. Nella prova separata usare `--campaign-guest --play-probe --shot-origin --instant-bullets --guest-travel --terminal-reconnect`. Tenere una copia di sicurezza dei salvataggi. Dopo l'apertura del canale privato usare il client `BL2-LAN.ps1` aggiornato con `-Reconnect`. Questo parametro ammette un solo cambio di porta locale dello stesso processo BL2 entro 40 secondi dall'ultimo invio. La finestra complessiva del collegamento rimane limitata.
+3. Controllare il personaggio di prova al livello 51, l'equipaggiamento e `armed` in `guest_travel.jsonl`. A piedi e fuori dal combattimento scegliere una volta Sanctuary al terminale. Lasciare aperto il canale. Evitare rientri manuali, salti di missione, sovrascritture e ulteriori viaggi.
+4. `reopened` verifica il server a destinazione. `rejoined` richiede un secondo ingresso, due conferme del personaggio equipaggiato, il diario e una simulazione in avanzamento. Il controllo a vuoto attende almeno 80 secondi di simulazione a Sanctuary. Con l'ospite il successo della prova prolungata richiede anche `sustained` per almeno 75 secondi dopo la seconda conferma. Verificare separatamente sul PC se il rientro è stato automatico, se il personaggio può muoversi e quali file sono cambiati dopo l'uscita.
+
+Con la mappa intermedia predefinita `ExampleEntry`, il tentativo con ospite è fallito sia nel primo esperimento con viaggio assoluto sia in quello con viaggio relativo. Il secondo ha registrato il rientro di `ClientTravel` e la fine della prima richiesta `GetSeamlessTravelActorList`. Il gioco sulla VPS ha avviato la mappa intermedia e si è chiuso prima di confermare la destinazione. Il PC ha mostrato una parte della città. Nei due confronti i tre file del PC sono rimasti identici.
+
+La variante separata `--loader-transition` richiede `--guest-travel`. Nella sola copia di configurazione montata nel laboratorio usa `TransitionMap=Loader.umap`. A vuoto il registro del gioco ha confermato entrambe le tratte attraverso Loader. Con ospite anche questo percorso si è arrestato nella mappa intermedia, nella stessa posizione dei due tentativi precedenti. I tre salvataggi sono rimasti identici. `transition_count` misura le tratte con una mappa intermedia dopo la prima apparizione di The Dust.
+
+### Controlli del rientro senza PC
+
+Per ripetere il controllo prolungato, aggiungere al comando a vuoto della campagna completata
+
+```bash
+--route-check --guest-travel --terminal-reconnect --cleanup-before-rejoin --empty-lan-check
+```
+
+`--cleanup-before-rejoin` richiede una sola pulizia degli oggetti dopo il ripristino a destinazione, con zero giocatori e in fase di selezione. Omettere il parametro per mantenere la gestione ordinaria. `--empty-lan-check` verifica le proprietà della sessione LAN sulla rete di loopback del laboratorio alla partenza, alla riapertura e dopo almeno 80 secondi. Il controllo esclude il ponte per ospiti e richiede `lan_retained`. La verifica esterna della lista sul PC rimane separata.
+
+Per confrontare prove già concluse, dalla cartella dei sorgenti eseguire `python3 -B -m reconnect_evidence trial-*/observer` oppure passare solo le cartelle `observer` di interesse nell'ordine desiderato. Il comando legge i due registri locali e stampa valori aggregati in secondi. `map_at_logout` usa il tempo di simulazione della mappa. `connected_for` usa il tempo trascorso fra il secondo ingresso e l'uscita. Il valore `rejoined=false` comprende anche i casi in cui i registri sono incompleti o la prova non prevede ospiti.
 
 ### Prove separate senza ingresso di giocatori
 
@@ -298,7 +327,7 @@ In una prova la mappa dedicata era attiva, ma `GetGameSettings` non trovava una 
 
 Per un solo PC autorizzato aggiungere `--guest` al comando precedente. Il laboratorio abilita il canale dopo la verifica della mappa, della sessione attiva e della presenza continua della porta di ricerca per almeno tre secondi. Il campo `lan_ready` indica che la verifica iniziale è riuscita. Il codice di uscita 6 segnala che manca questa conferma. La conferma di ingresso richiede comunque `one_peer`.
 
-1. Preparare `BL2-LAN.ps1` sostituendo `__BL2_HELPER__` con il percorso assoluto di `peer_stdio.py` sulla VPS, come per il client diretto. Usare un percorso affidabile, senza spazi o caratteri speciali.
+1. Dalla cartella dei sorgenti sulla VPS usare `python3 -B -I prepare_lan.py ../BL2-LAN.ps1` e trasferire sul PC la copia generata nella cartella superiore. Specificare un percorso nuovo. Il modello nel repository contiene il segnaposto `__BL2_HELPER__` e va preparato prima dell'uso. La copia generata include il percorso privato dell'assistente SSH e va conservata fuori dal repository.
 2. Sul PC Windows avviare BL2 dal pulsante Gioca di Steam. Attendere l'inizializzazione di SHiFT e restare nel menu. Non passare indirizzi o opzioni al gioco.
 3. Quando il server è pronto usare in Windows PowerShell `& .\BL2-LAN.ps1 -Login utente@host`. Lo script richiede un solo processo BL2 già avviato, l'host SSH già verificato e la porta locale di gioco libera. Non servono modifiche al firewall. Annullare eventuali richieste di apertura.
 4. Dopo «Canale pronto» selezionare LAN in Opzioni di rete e avviare Trova partite. Lo script ascolta temporaneamente su tutte le interfacce IPv4 alla porta UDP 14001. Accetta solo il primo broadcast locale con porta sorgente attribuita a BL2, chiude l'ascolto e restituisce l'eventuale risposta sul loopback. Il gioco usa un canale separato su `127.0.0.1:7777`. Ctrl+C termina il collegamento.

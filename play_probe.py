@@ -46,7 +46,11 @@ def gp_stations(world,pc):
 
 
 def gp_guest(world,engine):
-    if (not iw_interlude(world)
+    travel=globals().get('GUEST_TRAVEL')
+    air=(travel is not None and ((travel.phase=='armed' and travel.leg==2)
+         or (travel.phase=='done' and travel.reconnect))
+         and lt_package(world)=='sanctuaryair_p')
+    if (not (air or iw_interlude(world))
             or str(world.Game.Class.Name)!='WillowCoopGameInfo'
             or world.Game.GameReplicationInfo!=world.GRI):
         return None

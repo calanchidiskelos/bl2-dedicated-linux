@@ -1,0 +1,194 @@
+"""Synthetic interrupted and rejoined sessions. No game, saves or network."""
+
+import unittest
+
+from reconnect_evidence import rejoined, sustained, timeline
+from test_guest_travel_evidence import AIR, DUST, step, tick
+
+
+def login(wall, world, seconds):
+    classes = ('Engine.GameInfo', 'WillowGame.WillowGameInfo', 'WillowGame.WillowCoopGameInfo')
+    return [tick(wall + i / 100, world, seconds, event=name + ':PostLogin')
+            for i, name in enumerate(classes)]
+
+
+class ReconnectEvidence(unittest.TestCase):
+    def setUp(self):
+        reopen = dict(step('reopen', 1, AIR, 16), verified=True, stations=73,
+                      missions=287, local=0, players=0)
+        self.travel = [step('armed', 1, DUST, 7), step('queued', 1, DUST, 9),
+                       step('departure', 1, DUST, 10), reopen,
+                       step('confirmed', 1, AIR, 24, 11), step('confirmed', 1, AIR, 27, 14)]
+        self.start = [dict(event='init'), dict(event='ready'),
+                      tick(1, 'Loader', 0, players=0, identities=None, streaming=0)]
+        self.dust = login(4, 'Interlude_P', 41) + [tick(8, DUST, 45)]
+        self.drop = [tick(11, DUST, 48, event='begin/WillowGame.WillowCoopGameInfo:Logout'),
+                     tick(11.1, DUST, 48, event='Engine.GameInfo:Logout', players=0),
+                     tick(14, 'SanctuaryAir_P', 1, players=0, identities=0)]
+        self.join = [tick(17, AIR, 4, event='begin/Engine.GameInfo:PreLogin', players=0, identities=0),
+                     tick(18, AIR, 5, event='Engine.GameInfo:Login', players=0)]
+        self.air = login(19, AIR, 6) + [tick(22, AIR, 9), tick(25, AIR, 12)]
+        self.worlds = self.start + self.dust + self.drop + self.join + self.air
+        self.stable = self.travel + [step('settled', 1, AIR, 27.01), step('stable', 1, AIR, 102, 89)]
+        self.watch = self.worlds + [tick(27+t, AIR, 14+t) for t in range(3, 76, 3)]
+
+    def test_two_nested_logins_are_distinct_from_seamless_travel(self):
+        self.assertTrue(rejoined(self.travel, self.worlds))
+        self.assertTrue(rejoined(self.travel, self.dust + self.air))
+        self.assertTrue(rejoined(self.travel, self.dust[:1] + self.air[:1] + self.air[3:]))
+        self.assertTrue(rejoined(self.travel, self.dust[:1] + self.air[1:]))
+        self.assertFalse(rejoined(self.travel, self.dust + self.air[3:]))
+        self.assertFalse(rejoined(self.travel, self.air))
+        later = tick(28, AIR, 15, event='WillowGame.WillowCoopGameInfo:Logout')
+        self.assertTrue(rejoined(self.travel, self.worlds + [later]))
+
+    def test_timeline_uses_last_nested_login_and_completed_logout(self):
+        end = tick(73.123, AIR, 60.155, event='WillowGame.WillowCoopGameInfo:Logout', players=0)
+        result = timeline(self.travel, self.worlds + [dict(end, private='ignored')])
+        self.assertEqual(result, dict(rejoined=True, sustained=False, reopen_after=6, equipped_after=14,
+                                      login_after=9.02, map_at_logout=60.155, connected_for=54.103))
+        self.assertEqual(timeline(self.travel, []), dict(rejoined=False, sustained=False))
+        self.assertTrue(timeline(self.stable, self.watch)['sustained'])
+        self.assertNotIn('connected_for', timeline(self.stable, self.watch))
+        self.assertNotIn('connected_for', timeline(self.travel, self.worlds + [dict(end, world=DUST)]))
+
+    def test_confirmations_and_reopening_are_mandatory(self):
+        for i in range(len(self.travel)):
+            self.assertFalse(rejoined(self.travel[:i] + self.travel[i+1:], self.worlds))
+        for i in (3, 4, 5):
+            bad = dict(local=False, verified=1, stations=72, missions=286, players=i == 3,
+                       world=DUST, leg=True)
+            if i != 3:
+                bad.update(level=1, equipped=1, seconds=float('nan'))
+            for key, value in bad.items():
+                with self.subTest(i=i, key=key):
+                    rows = self.travel.copy()
+                    rows[i] = dict(rows[i], **{key: value})
+                    self.assertFalse(rejoined(rows, self.worlds))
+        self.assertFalse(rejoined(self.travel + [dict(event='failed')], self.worlds))
+        self.assertTrue(rejoined([dict(event='seen')] + self.travel, self.worlds))
+
+    def test_confirmations_need_time_and_an_independent_clock(self):
+        for change in (dict(wall=26.99), dict(wall=float('inf')), dict(seconds=10)):
+            rows = self.travel[:-1] + [dict(self.travel[-1], **change)]
+            self.assertFalse(rejoined(rows, self.worlds))
+        rows = self.travel[:-1] + [dict(self.travel[-1], seconds=11)]
+        self.assertTrue(rejoined(rows, self.worlds))
+        self.assertFalse(rejoined(rows, self.worlds[:-1]))
+        for change in (dict(wall=28), dict(wall=22), dict(seconds=9),
+                       dict(seconds=8), dict(seconds=True), dict(event='Engine.Actor:PostBeginPlay')):
+            worlds = self.worlds[:-1] + [dict(self.worlds[-1], **change)]
+            self.assertFalse(rejoined(rows, worlds))
+
+    def test_reject_departure_without_original_guest_or_premature_rejoin(self):
+        for at in (8, 9, 10):
+            self.assertFalse(rejoined(self.travel, login(at, DUST, 45) + self.air))
+        for at in (15, 16, 24.5):
+            worlds = self.dust + login(at, AIR, 5) + [tick(25, AIR, 12), tick(26, AIR, 13)]
+            self.assertFalse(rejoined(self.travel, worlds))
+        self.assertFalse(rejoined(self.travel, self.dust + login(19, DUST, 6) + self.air[3:]))
+
+    def test_no_extra_arrivals_or_unexpected_departures(self):
+        for event in ('Engine.GameInfo:PostLogin', 'begin/Engine.GameInfo:Login',
+                      'Engine.GameInfo:PreLogin', 'WillowGame.WillowCoopGameInfo:Logout'):
+            self.assertFalse(rejoined(self.travel, self.dust + [tick(9, DUST, 46, event=event)] + self.air))
+            self.assertFalse(rejoined(self.travel, self.worlds[:-1] + [tick(23, AIR, 10, event=event)]
+                                      + self.worlds[-1:]))
+        for change in (dict(seconds=7), dict(event='Engine.GameInfo:PostLogin')):
+            air = self.air.copy()
+            air[1] = dict(air[1], **change)
+            self.assertFalse(rejoined(self.travel, self.dust + air))
+
+    def test_reject_local_host_and_multiple_guests_even_during_transition(self):
+        for i in range(len(self.start), len(self.worlds)):
+            for field, value in dict(local=1, net=2, players=2, identities=2, limit=2).items():
+                with self.subTest(i=i, field=field):
+                    worlds = self.worlds.copy()
+                    worlds[i] = dict(worlds[i], **{field: value})
+                    self.assertFalse(rejoined(self.travel, worlds))
+
+    def test_wrong_world_or_incomplete_loaded_state(self):
+        for key, value in dict(world=DUST, game='Other', level='Loader', identities=0,
+                               players=0, loading=1, streaming=0).items():
+            worlds = self.worlds[:-1] + [dict(self.worlds[-1], **{key: value})]
+            self.assertFalse(rejoined(self.travel, worlds))
+
+    def test_invalid_or_mixed_sessions(self):
+        for bad in (None, {}, [None], [dict()]):
+            self.assertFalse(rejoined(bad, self.worlds))
+            self.assertFalse(rejoined(self.travel, bad))
+        self.assertFalse(rejoined(self.travel[::-1], self.worlds))
+        self.assertFalse(rejoined(self.travel, self.worlds[::-1]))
+        self.assertFalse(rejoined(self.travel, self.dust + [dict(event='init', wall=12)] + self.air))
+
+    def test_sustained_requires_rejoin_and_accepts_a_later_logout(self):
+        self.assertTrue(sustained(self.stable, self.watch))
+        later = tick(103, AIR, 90, players=0, event='WillowGame.WillowCoopGameInfo:Logout')
+        self.assertTrue(sustained(self.stable, self.watch + [later]))
+        self.assertFalse(sustained(self.stable, self.watch[len(self.start + self.dust):]))
+        self.assertFalse(sustained(self.travel, self.watch))
+        self.assertFalse(sustained(self.stable, self.worlds))
+        self.assertFalse(sustained(self.stable, self.watch[:-1]))
+        self.assertFalse(sustained(self.stable + self.stable[-1:], self.watch))
+        self.assertFalse(sustained(self.stable[-1:] + self.travel, self.watch))
+
+    def test_drop_nineteen_seconds_after_confirmed_is_not_sustained(self):
+        # A rejoin can be real even if the player subsequently times out.
+        interrupted = self.worlds + [tick(27+t, AIR, 14+t) for t in range(3, 19, 3)]
+        interrupted.append(tick(46.126, AIR, 33, event='begin/WillowGame.WillowCoopGameInfo:Logout'))
+        self.assertTrue(rejoined(self.travel, interrupted))
+        self.assertFalse(sustained(self.travel, interrupted))
+        self.assertFalse(sustained(self.stable, interrupted + self.watch[-19:]))
+        self.assertFalse(sustained(self.stable, interrupted[:-1] + self.watch[-1:]))
+
+    def test_sustained_verifies_final_character_campaign_and_both_clocks(self):
+        fields = dict(leg=2, verified=1, stations=72, missions=286, world=DUST, level=1,
+                      local=False, players=0, equipped=1, seconds=88.999, wall=101.999)
+        for key, value in fields.items():
+            with self.subTest(key=key):
+                stable = self.stable[:-1] + [dict(self.stable[-1], **{key: value})]
+                self.assertFalse(sustained(stable, self.watch))
+        for duration in (0, -1, True, None, '75', float('nan'), float('inf'), 76):
+            self.assertFalse(sustained(self.stable, self.watch, seconds=duration))
+        self.assertTrue(sustained(self.stable, self.watch, seconds=74))
+
+    def test_sustained_requires_continuous_world_and_identity(self):
+        fields = dict(local=1, net=2, players=0, limit=2, identities=2, game='Other',
+                      streaming=0, loading=1, world=DUST, wall=29, seconds=16,
+                      error='aborted', level='Loader')
+        for key, value in fields.items():
+            with self.subTest(key=key):
+                worlds = self.watch.copy()
+                worlds[-12] = dict(worlds[-12], **{key: value})
+                self.assertFalse(sustained(self.stable, worlds))
+        for name in ('PreLogin', 'Login', 'PostLogin', 'Logout', 'RestartPlayer', 'InitGame'):
+            worlds = self.watch.copy()
+            worlds[-2] = dict(worlds[-2], event='begin/Engine.GameInfo:' + name)
+            self.assertFalse(sustained(self.stable, worlds))
+        self.assertFalse(sustained(self.stable, self.watch[:-15] + self.watch[-8:]))
+        reset = self.worlds + [dict(event='init', wall=28)] + self.watch[len(self.worlds):]
+        self.assertFalse(sustained(self.stable, reset))
+
+    def test_session_sampling_precedes_sdk_validation_on_the_same_tick(self):
+        before = self.watch[:-1] + [dict(self.watch[-1], wall=101.943)]
+        self.assertTrue(sustained(self.stable, before))
+        for changes in (dict(seconds=88.99), dict(wall=100), dict(event='Engine.Actor:PostBeginPlay')):
+            self.assertFalse(sustained(self.stable, before[:-1] + [dict(before[-1], **changes)]))
+
+    def test_stability_cannot_reuse_stale_or_failed_evidence(self):
+        for invalid in (None, {}, [None], [dict()]):
+            self.assertFalse(sustained(self.stable, invalid))
+            self.assertFalse(sustained(invalid, self.watch))
+        for changed in (dict(wall=26), dict(seconds=1), dict(players=0), dict(local=1),
+                        dict(event='failed'), dict(error='aborted')):
+            rows = self.stable[:-1] + [dict(step('state', 1, AIR, 50), **changed)] + self.stable[-1:]
+            self.assertFalse(sustained(rows, self.watch))
+
+    def test_monitor_must_stay_in_the_started_game(self):
+        monitor = dict(event='monitor', world=AIR, wall=44, seconds=31, local=0, players=1,
+                       ended=False, waiting=False, game_state=4, gri_state=4, leg=1)
+        def verify(row):
+            return sustained(self.stable[:-1] + [row] + self.stable[-1:], self.watch)
+        self.assertTrue(verify(monitor))
+        for change in (dict(ended=True), dict(waiting=True), dict(game_state=2), dict(gri_state=0)):
+            self.assertFalse(verify(dict(monitor, **change)))

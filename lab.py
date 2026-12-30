@@ -36,6 +36,11 @@ def main():
     cli.add_argument('--via-loader',action='store_true',help='Dedicated Interlude via a private Loader world')
     cli.add_argument('--completed-world',action='store_true',help='Test a completed UVHM campaign on Interlude, including visited stations')
     cli.add_argument('--route-check',action='store_true',help='Empty completed world only. Try ServerTravel to SanctuaryAir and back')
+    cli.add_argument('--guest-travel',action='store_true',help='Check the two fixed terminal destinations or observe blocked guest requests')
+    cli.add_argument('--loader-transition',action='store_true',help='Use Loader as the isolated intermediate map for the terminal test')
+    cli.add_argument('--terminal-reconnect',action='store_true',help='One non-seamless trip to Sanctuary with a fresh admission')
+    cli.add_argument('--cleanup-before-rejoin',action='store_true',help='Request one stock garbage collection in the empty destination')
+    cli.add_argument('--empty-lan-check',action='store_true',help='Verify one isolated game session through empty world replacement')
     cli.add_argument('--refresh-dynamic',action='store_true',help='Empty completed world only. Reattach the loaded Dynamic layer after the journal')
     cli.add_argument('--listing-only',action='store_true',help='Inspect the completed campaign from one LAN browser, without gameplay traffic')
     cli.add_argument('--garage-event',action='store_true',help='Empty completed world only. Request the unique Roland garage event once')
@@ -52,6 +57,15 @@ def main():
     opt = cli.parse_args()
     need(not (opt.garage_check and opt.garage_event),'Select one garage experiment')
     if opt.garage_check:opt.garage_event=True
+    need(not opt.loader_transition or opt.guest_travel,'The transition experiment requires --guest-travel')
+    need(not opt.cleanup_before_rejoin or opt.terminal_reconnect,'Cleanup requires --terminal-reconnect')
+    need(not opt.empty_lan_check or (opt.route_check and opt.terminal_reconnect),
+         'LAN retention requires an empty reconnect route')
+    need(not opt.terminal_reconnect or (opt.guest_travel and not opt.loader_transition),
+         'Use the standard startup and only the terminal test with automatic return')
+    need(not opt.guest_travel or (opt.completed_world and (opt.route_check != opt.campaign_guest)
+         and not (opt.first_layer or opt.defer_scenes or opt.listing_only or opt.garage_event or opt.refresh_dynamic
+                  or opt.listen_guest or opt.guest)), 'Travel needs the empty route check or the single completed campaign guest')
     need(not opt.garage_event or (opt.completed_world and not (opt.route_check or opt.refresh_dynamic
          or opt.first_layer or opt.defer_scenes or opt.listing_only or opt.guest or opt.campaign_guest or opt.listen_guest)),
          'Garage event requires a standalone empty completed world')
@@ -134,7 +148,7 @@ def main():
     need(steam or opt.target=='Interlude_P','Only Steam trials accept a custom map')
     need((game/'WillowGame/CookedPCConsole'/(opt.target+'.upk')).is_file(), 'Missing map')
     if opt.via_loader:need((game/'WillowGame/CookedPCConsole/Loader.upk').is_file(),'Missing Loader')
-    if opt.route_check:need((game/'WillowGame/CookedPCConsole/SanctuaryAir_P.upk').is_file(),'Missing SanctuaryAir')
+    if opt.route_check or opt.guest_travel:need((game/'WillowGame/CookedPCConsole/SanctuaryAir_P.upk').is_file(),'Missing SanctuaryAir')
     need((proton/'bin/wine').is_file() and (base/'os/usr/lib/i386-linux-gnu/ld-linux.so.2').is_file(), 'Missing Proton or i386 runtime')
     need(int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text())[1])>=4500*1024, 'Defer while VM memory is low')
     need((HERE/'inside.py').is_file(), 'Incomplete probe')
@@ -198,6 +212,15 @@ def main():
         if opt.via_loader:env['BL2_VIA_LOADER']='1'
         if opt.completed_world:env['BL2_COMPLETED_WORLD']='1'
         if opt.route_check:env['BL2_ROUTE_CHECK']='1'
+        if opt.guest_travel or (opt.completed_world and opt.campaign_guest):
+            env['BL2_GUEST_TRAVEL']='1'
+            if opt.loader_transition:env['BL2_LOADER_TRANSITION']='1'
+            if opt.terminal_reconnect:
+                env['BL2_RECONNECT']='1'
+                if opt.cleanup_before_rejoin:env['BL2_EMPTY_CLEANUP']='1'
+                if opt.empty_lan_check:env['BL2_EMPTY_LAN_CHECK']='1'
+                if opt.campaign_guest:bind(HERE/'reconnect_evidence.py','/reconnect_evidence.py')
+            if opt.campaign_guest:bind(HERE/'guest_travel_evidence.py','/guest_travel_evidence.py')
         if opt.refresh_dynamic:env['BL2_REFRESH_DYNAMIC']='1'
         if opt.listing_only:env['BL2_LISTING_ONLY']='1'
         if opt.garage_event:env['BL2_GARAGE_EVENT']='1'
@@ -242,7 +265,7 @@ def main():
     run=['/usr/bin/systemd-run','--user','--scope','--unit=bl2-dedicated-lab',
          '--property=CPUQuota='+('200%' if steam else '100%'),'--property=CPUWeight=10','--property=IOWeight=10',
          '--property=MemoryMax='+('4096M' if steam else '2048M'),'--property=MemorySwapMax=0','--property=TasksMax=720',
-         '/usr/bin/timeout','--kill-after=4s','2280s' if opt.listen_guest else '860s' if opt.guest else '420s' if opt.listing_only else '330s' if opt.menu_view else '250s' if steam else '145s',*cmd]
+         '/usr/bin/timeout','--kill-after=4s','2280s' if opt.listen_guest else '860s' if opt.guest else '420s' if opt.listing_only else '330s' if opt.menu_view or opt.terminal_reconnect else '250s' if steam else '145s',*cmd]
     return subprocess.run(run,stdin=subprocess.DEVNULL).returncode
 if __name__=='__main__':
     sys.path.insert(0,str(HERE))

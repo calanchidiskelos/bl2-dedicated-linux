@@ -2,6 +2,7 @@
 *
 !/.gitignore
 !/README.md
+!/VIAGGIO-OSPITE.md
 !/CONFRONTO-DLC.md
 !/lab.py
 !/inside.py
@@ -37,6 +38,14 @@
 !/test_compare_dialog.py
 !/compare_init.py
 !/loader_trial.py
+!/guest_travel.py
+!/test_ps_reconnect.py
+!/test_reconnect_peer.py
+!/reconnect_evidence.py
+!/test_reconnect_evidence.py
+!/guest_travel_evidence.py
+!/test_guest_travel.py
+!/test_guest_travel_evidence.py
 !/test_loader_trial.py
 !/test_compare_init.py
 !/compare_summary.py
@@ -73,3 +82,4 @@
 !/peer_stdio.py
 !/BL2-Client.ps1
 !/BL2-LAN.ps1
+!/prepare_lan.py

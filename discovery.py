@@ -144,6 +144,7 @@ class LanSession:
         self.target = target
         self.logfile = Path(logfile)
         self.attempted = False
+        self.campaign_readbacks = 0
         self.last = -100
         self.requested = None
         self.content_samples = set()
@@ -206,6 +207,10 @@ class LanSession:
         if self.campaign_level is not None and self.requested is not None and status=='active':
             if maybe(lambda:str(current.Class.Name))=='WillowOnlineGameSettings':
                 extra['campaign'] = lan_campaign_readback(current,self.campaign_level)
+        if extra.get('campaign',{}).get('verified') is True:
+            self.campaign_readbacks += 1
+        else:
+            self.campaign_readbacks = 0
         if phase and phase not in self.content_samples:
             self.content_samples.add(phase)
             extra['content'] = maybe(lambda:content_state(self.sdk,engine,game,current))

@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as Obj
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 from discovery import LanSession, describe_content, lan_schema
 
@@ -84,6 +84,27 @@ class LanSessionTests(unittest.TestCase):
     def observe(self, at):
         self.world.TimeSeconds = at
         self.probe.observe(self.world, self.engine)
+
+    def test_retention_uses_consecutive_confirmations_across_distinct_samples(self):
+        self.probe.campaign_level=50
+        self.probe.requested=self.fresh
+        self.probe.attempted=True
+        self.interface.GetGameSettings.return_value=self.fresh
+        with patch('discovery.lan_campaign_readback',return_value={'verified':True}) as check:
+            self.observe(51.5)
+            self.observe(54.4)
+            self.assertEqual(self.probe.campaign_readbacks,1)
+            self.observe(54.5)
+            self.assertEqual(self.probe.campaign_readbacks,2)
+            check.return_value={'verified':False}
+            self.observe(58)
+            self.assertEqual(self.probe.campaign_readbacks,0)
+            check.return_value={'verified':True}
+            self.observe(62)
+            self.interface.GetGameSettings.return_value=None
+            self.observe(66)
+            self.assertEqual(self.probe.campaign_readbacks,0)
+        self.interface.CreateOnlineGame.assert_not_called()
 
     def records(self):
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]

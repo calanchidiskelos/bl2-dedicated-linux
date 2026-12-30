@@ -23,6 +23,7 @@ AI_WATCH = None
 DIALOG_WATCH = None
 WORLD_COMPARE = None
 LOADER_TRIAL = None
+GUEST_TRAVEL = None
 travel_attempted=False
 LIFECYCLE=('PreLogin','Login','PostLogin','Logout','RestartPlayer')
 
@@ -83,6 +84,10 @@ def sample(obj,event,args=None):
     if LOADER_TRIAL is not None and engine is not None:
         try:LOADER_TRIAL.poll(world,engine,event)
         except Exception as exc:LOADER_TRIAL.stop(type(exc).__name__)
+    if GUEST_TRAVEL is not None and engine is not None:
+        try:GUEST_TRAVEL.poll(world,engine,event)
+        except Exception as exc:GUEST_TRAVEL.stop(type(exc).__name__)
+        if GUEST_TRAVEL.departed:return
     if normal and engine is not None and event.endswith((':Timer',':Tick',':PlayerTick')):
         if JOIN_FLOW is not None and not JOIN_FLOW.registered:read(JOIN_FLOW.register)
         read(lambda:INIT_WATCH.character_tick(world,engine))
@@ -128,6 +133,15 @@ def callback_for(event):
     def on_event(obj,args,ret,func):
         global last
         if count>=MAX_ROWS:return
+        # A terminal request expires quickly. Actor samples can starve the
+        # regular global throttle, so give the next game timer priority.
+        if (GUEST_TRAVEL is not None and (GUEST_TRAVEL.phase=='queued'
+                or (GUEST_TRAVEL.reconnect and GUEST_TRAVEL.phase in ('travelling','reopening')))
+                and event=='Engine.GameInfo:Timer'):
+            try:
+                engine=unrealsdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
+                GUEST_TRAVEL.poll(obj.WorldInfo,engine,event)
+            except Exception as exc:GUEST_TRAVEL.stop(type(exc).__name__)
         if (LOADER_TRIAL is not None and LOADER_TRIAL.phase=='travel' and not LOADER_TRIAL.failed
                 and event.endswith((':PostBeginPlay',':StartMatch',':Timer',':Tick'))):
             try:

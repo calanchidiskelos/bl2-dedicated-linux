@@ -260,7 +260,7 @@ def assess(log, records, udp_seconds, target='Interlude_P'):
     world = worlds[-1].lower() if worlds else None
     status = dict(world=world, dedicated=False, one_peer=False)
     target=target.lower()
-    if (target not in ('interlude_p','glacial_p','southernshelf_p','sanctuary_p')
+    if (target not in ('interlude_p','glacial_p','southernshelf_p','sanctuary_p','sanctuaryair_p')
             or world not in (target,'loader') or 'shutdownaftererror' in log.lower()
             or not math.isfinite(udp_seconds) or udp_seconds < 10):
         return status
