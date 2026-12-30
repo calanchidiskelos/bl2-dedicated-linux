@@ -116,6 +116,33 @@ Il laboratorio ha rilevato 42 file e impronta aggregata `3562E26C923E6F0D362409E
 
 Nella prova dedicata senza ospite a 2,2 e 27,1 secondi di gioco erano presenti sia il gestore dei contenuti sia l'enumeratore. Il secondo campione mostrava la sessione LAN attiva. In entrambi i campioni `DLCBundles`, `NamedDLCCompatibilityBundles`, `AllContent`, `InstalledContent` e `RejectedContent` erano vuoti. I campi `bCanInstallCompatibilityContent` e `bDlcEnumOutstanding` erano falsi. Questo suggerisce di verificare l'inizializzazione ordinaria dei contenuti nel percorso dedicato. Il nesso causale con l'errore del client richiede ancora una prova.
 
+### Rilevamento dei contenuti già presenti
+
+Per ripetere il confronto nel laboratorio usare
+
+```bash
+python3 -B -I lab.py ../phase2b steam-travel --map Glacial_P --discover --broadcast --refresh-content
+```
+
+In assenza di giocatori, di una sessione preesistente e di altre enumerazioni, `--refresh-content` richiede una volta `RefreshDLC()` al gestore originale prima della creazione della sessione. Viene chiamato solo se gli elenchi iniziali dei contenuti osservati risultano vuoti. Le decisioni di accettazione o rifiuto restano al gioco.
+
+Il primo controllo senza ospite ha trovato 21 voci di compatibilità e 15 voci nell'altro elenco di pacchetti. Il log indica 36 convalide. Dopo 28,1 secondi di gioco il gestore riportava 2 contenuti installati e 34 rifiutati. I soli totali non identificano i pacchetti rifiutati o il motivo. Per l'installazione di riferimento, aggiungendo `--guest` al comando, il collegamento attende anche una sessione attiva con tutte e 21 le voci di compatibilità enumerate e nessuna enumerazione in corso. Questo controllo non attesta che il gioco abbia accettato i pacchetti.
+
+### Confronto dei due ingressi dal menu
+
+| Dato osservato | Sessione LAN | Sessione LAN dopo `RefreshDLC()` |
+| --- | --- | --- |
+| Server senza giocatore locale, limite di un ospite | Sì | Sì |
+| Richieste di ricerca e risposte | 1 e 1 | 1 e 1 |
+| Risposta del gioco in broadcast | Sì | Sì |
+| Datagrammi di gioco verso il server e verso il PC | 5 e 7 | 5 e 7 |
+| Evento `PreLogin` o `PostLogin` osservato | No | No |
+| Esito sul PC | `dlgDlcCompatMismatch` | Stesso errore |
+
+Durante il secondo ingresso il controllo precedente all'apertura del canale confermava 21 voci di compatibilità rilevate, 2 contenuti installati e 34 rifiutati. Entrambe le prove si sono chiuse con codice 5 e Steam è uscito con codice 0. Le stesse quantità di pacchetti non dimostrano che i messaggi fossero identici. Non ne vengono conservati i contenuti.
+
+Il risultato ripetibile è la visibilità della partita LAN dal menu del client originale. L'ingresso effettivo e la giocabilità rimangono da dimostrare. Il prossimo confronto utile è fra il normale avvio al menu e l'avvio dedicato, a parità di installazione e di modalità offline, limitando la diagnostica allo stato dei pacchetti di compatibilità accettati e alle ragioni dei rifiuti che il gioco espone. L'identità dei file verificati non giustifica di modificare il client o disattivare controlli.
+
 ## Prova storica con indirizzo all'avvio
 
 Avviare prima il controllo locale con `python3 -B -I lab.py ../phase2b steam-travel --map Glacial_P`. Soltanto per una sessione autorizzata con un ospite aggiungere `--guest`. In questa modalità, una volta verificato lo stato del mondo, il processo apre un socket Unix nella cartella privata `peer-runtime`. La prova termina alla chiusura del canale o alla scadenza.

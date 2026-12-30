@@ -2,7 +2,7 @@
 from pathlib import Path
 import os,json,subprocess as sp,time,stat,socket
 from observe import local_ports
-from evidence import assess,exit_status,lan_ready
+from evidence import assess,exit_status,lan_ready,content_enumerated
 root=Path('/home/bl2/.steam/debian-installation')
 apps=root/'steamapps'
 game=apps/'common/Borderlands 2'
@@ -125,7 +125,10 @@ def run(emit,watch=False):
             peak_udp=max(udp_seconds,peak_udp)
             if (guest or discovery) and link is None and udp_seconds>=10 and not announced:
                 snap=observations(game/'sdk_mods/world.jsonl')
-                available=not discovery or lan_ready(observations(game/'sdk_mods/lan.jsonl'),beacon_seconds)
+                lan_rows=observations(game/'sdk_mods/lan.jsonl') if discovery else []
+                available=not discovery or lan_ready(lan_rows,beacon_seconds)
+                if guest and os.environ.get('BL2_REFRESH_CONTENT')=='1':
+                    available=available and content_enumerated(lan_rows)
                 if available and assess(s,snap,udp_seconds,target)['dedicated']:
                     announced=True
                     emit(dedicated_map=target,server_no_local_player=True,lan_ready=discovery)

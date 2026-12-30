@@ -86,8 +86,9 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False):
         if mode=='steam-travel':
             source=sensor.read_text()
             if env.get('BL2_DISCOVERY')=='1':
+                refresh=env.get('BL2_REFRESH_CONTENT')=='1'
                 source=(here/'discovery.py').read_text()+'\n'+source.replace(
-                    'LAN = None', "LAN = LanSession(unrealsdk, TRAVEL_TARGET, DEST.with_name('lan.jsonl'))")
+                    'LAN = None', f"LAN = LanSession(unrealsdk, TRAVEL_TARGET, DEST.with_name('lan.jsonl'), refresh={refresh})")
             sensor=runtime/'travel.py'
             sensor.write_text(source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL'])))
         bind(sensor,mount/'sdk_mods/__main__.py')

@@ -1,7 +1,7 @@
 """Offline evidence checks using synthetic log lines and game observations."""
 import unittest
 
-from evidence import assess, exit_status, lan_ready
+from evidence import assess, content_enumerated, exit_status, lan_ready
 
 
 class DiscoveryEvidence(unittest.TestCase):
@@ -23,6 +23,23 @@ class DiscoveryEvidence(unittest.TestCase):
     def test_missing_beacon_never_counts_as_success(self):
         self.assertEqual(exit_status(dict(dedicated=True,lan_ready=False,one_peer=False),True),6)
         self.assertEqual(exit_status(dict(dedicated=True,lan_ready=True,one_peer=False),True),5)
+
+    def test_require_complete_enumeration_with_active_session(self):
+        manager={'bDlcEnumOutstanding':False}
+        bundles={'count':21}
+        row=dict(status='active',content=dict(
+            WillowDownloadableContentManager=dict(fields=manager),
+            DownloadableContentEnumerator=dict(fields=dict(NamedDLCCompatibilityBundles=bundles))))
+        self.assertTrue(content_enumerated([row, self.row]))
+        for invalid in [[],[None],[dict(content=None)],[self.row],
+                        [row,dict(row,status='absent')],[row,dict(content={})]]:
+            self.assertFalse(content_enumerated(invalid))
+        for count in (0,20,22):
+            bundles['count']=count
+            self.assertFalse(content_enumerated([row]))
+        bundles['count']=21
+        manager['bDlcEnumOutstanding']=True
+        self.assertFalse(content_enumerated([row]))
 
 
 MENU = "[0008.31] Log: Bringing World menumap.TheWorld up for play (30)\n"

@@ -19,6 +19,7 @@ def main():
     cli.add_argument('--lan-ip',action='store_true',help='Trial using the shipping IP driver in the private LAN only')
     cli.add_argument('--discover',action='store_true',help='Observe session and request an isolated one-slot LAN announcement')
     cli.add_argument('--broadcast',action='store_true',help='Support limited broadcasts in a new loopback-only network inside the lab')
+    cli.add_argument('--refresh-content',action='store_true',help='Request one ordinary DLC refresh on an empty offline server')
     cli.add_argument('--map', dest='target', choices=['Interlude_P','Glacial_P','SouthernShelf_P','Sanctuary_P'], default='Interlude_P')
     opt = cli.parse_args()
     steam = opt.mode.startswith('steam-')
@@ -26,6 +27,7 @@ def main():
     need(not opt.lan_ip or opt.mode=='steam-travel','LAN IP requires steam-travel')
     need(not opt.discover or opt.mode=='steam-travel','LAN discovery requires steam-travel')
     need(not opt.broadcast or opt.discover,'Private broadcast requires --discover')
+    need(not opt.refresh_content or opt.discover,'Content diagnostic requires --discover')
     base = opt.installation.resolve(strict=True)
     apps = base/'home/.steam/debian-installation/steamapps'
     game = apps/'common/Borderlands 2'
@@ -86,6 +88,7 @@ def main():
         from platform_lab import with_steam
         env['BL2_LAB_LEVEL']=opt.target
         if opt.discover:env['BL2_DISCOVERY']='1'
+        if opt.refresh_content:env['BL2_REFRESH_CONTENT']='1'
         if opt.broadcast:
             env['BL2_PRIVATE_BROADCAST']='1'
             bind(HERE/'broadcast.py','/broadcast.py')

@@ -56,7 +56,7 @@ def content_state(sdk, engine, game, current):
 
 
 class LanSession:
-    def __init__(self, sdk, target, logfile):
+    def __init__(self, sdk, target, logfile, refresh=False):
         self.sdk = sdk
         self.target = target
         self.logfile = Path(logfile)
@@ -64,6 +64,7 @@ class LanSession:
         self.last = -100
         self.requested = None
         self.content_samples = set()
+        self.refresh = refresh
 
     def log(self, **row):
         with self.logfile.open('a', encoding='utf-8') as fp:
@@ -105,7 +106,27 @@ class LanSession:
                  state=maybe(lambda:int(interface.GetGameState(key))),
                  lan_state=maybe(lambda:int(interface.LanBeaconState)),
                  settings_type=maybe(lambda:str(current.Class.Name)),**extra)
+        if self.refresh and not self.attempted and now<12 and status=='absent':
+            self.refresh = False
+            manager = maybe(lambda: engine.DLCManager)
+            idle = maybe(lambda: str(manager.Class.Name)=='WillowDownloadableContentManager'
+                         and not str(manager.Name).startswith('Default__')
+                         and not manager.bDlcEnumOutstanding and not manager.bDlcOfferEnumOutstanding
+                         and not len(manager.AllContent) and not len(manager.InstalledContent)
+                         and not len(manager.RejectedContent))
+            if idle:
+                self.log(action='refresh_requested')
+                try:
+                    manager.RefreshDLC()
+                    self.log(action='refresh_returned')
+                except Exception as exc:
+                    self.log(action='refresh_failed',kind=type(exc).__name__)
+            else:
+                self.log(action='refresh_skipped')
+            return
         if self.attempted or now<12 or status!='absent':
+            return
+        if maybe(lambda: engine.DLCManager.bDlcEnumOutstanding):
             return
         self.attempted = True
         stage='construct'

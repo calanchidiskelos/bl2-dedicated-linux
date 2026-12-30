@@ -20,6 +20,24 @@ def lan_ready(rows, beacon_seconds):
             and all(last['flags'].get(k)==v for k,v in required.items()))
 
 
+def content_enumerated(rows):
+    """This only confirms discovery of the expected bundles, not DLC availability."""
+    for row in reversed(rows):
+        if not isinstance(row,dict):
+            return False
+        if 'content' not in row:
+            continue
+        try:
+            info=row['content']
+            manager=info['WillowDownloadableContentManager']['fields']
+            bundles=info['DownloadableContentEnumerator']['fields']['NamedDLCCompatibilityBundles']
+            return (row.get('status')=='active' and bundles.get('count')==21
+                    and manager['bDlcEnumOutstanding'] is False)
+        except (AttributeError,KeyError,TypeError):
+            return False
+    return False
+
+
 def exit_status(result, guest_required):
     """Keep the original BL2/Steam lifecycle separate from the test result."""
     if not result['dedicated']:

@@ -218,6 +218,47 @@ class LanSessionTests(unittest.TestCase):
         self.assertNotIn('PRIVATE',self.log.read_text())
         self.assertEqual(self.sdk.find_all.call_count,4)
 
+    def manager(self):
+        manager=Obj(Class=Obj(Name='WillowDownloadableContentManager'),Name='Manager_0',
+                    bDlcEnumOutstanding=False,bDlcOfferEnumOutstanding=False,
+                    InstalledContent=[],RejectedContent=[],AllContent=[],RefreshDLC=Mock())
+        self.engine.DLCManager=manager
+        return manager
+
+    def test_refresh_is_opt_in_once_before_session(self):
+        manager=self.manager()
+        self.observe(2)
+        manager.RefreshDLC.assert_not_called()
+        self.probe.refresh=True
+        self.observe(5)
+        self.observe(8)
+        manager.RefreshDLC.assert_called_once_with()
+        manager.bDlcEnumOutstanding=True
+        self.observe(12)
+        self.assert_idle()
+        manager.bDlcEnumOutstanding=False
+        self.observe(15)
+        self.interface.CreateOnlineGame.assert_called_once()
+
+    def test_skip_refresh_if_busy_or_content_present(self):
+        for field in ('bDlcEnumOutstanding','bDlcOfferEnumOutstanding','AllContent',
+                      'InstalledContent','RejectedContent'):
+            manager=self.manager()
+            setattr(manager,field,True if field.startswith('b') else [1])
+            self.probe=LanSession(self.sdk,'interlude_p',self.log,refresh=True)
+            self.observe(2)
+            manager.RefreshDLC.assert_not_called()
+
+    def test_refresh_does_not_log_error_text_or_retry(self):
+        manager=self.manager()
+        manager.RefreshDLC.side_effect=TypeError('PRIVATE')
+        self.probe.refresh=True
+        self.observe(2)
+        self.observe(6)
+        manager.RefreshDLC.assert_called_once()
+        self.assertNotIn('PRIVATE',self.log.read_text())
+        self.assertIn('refresh_failed',self.log.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
