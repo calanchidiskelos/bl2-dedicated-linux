@@ -103,9 +103,15 @@ def origin_ready(rows):
     return next((row.get('origin_ready') is True for row in rows if not row.get('origin_pending')),False)
 
 
-def mission_ready(rows):
+def mission_ready(rows,*,complete=False):
     """Only enable a guest after a stable, selected mission on the empty server."""
     if not rows or any(not isinstance(r,dict) or 'error' in r for r in rows):return False
+    if complete:
+        empty=dict(field=None,getter=None)
+        return (len(rows)==2 and all(r.get('complete') is True for r in rows)
+                and rows[0].get('before')==empty and 'saved' in rows[0] and rows[0]['saved'] is None
+                and rows[1].get('retained')==empty and rows[1].get('ready') is True
+                and rows[1].get('bound') is False)
     initial=[r['saved'] for r in rows if 'saved' in r]
     if len(initial)!=1 or type(initial[0]) is not int or not 0<=initial[0]<128:return False
     idx=initial[0]
@@ -113,6 +119,18 @@ def mission_ready(rows):
     return (any(type(r.get('candidate')) is int and r['candidate']==idx and r.get('eligible') is True for r in rows)
             and rows[-1].get('ready') is True and rows[-1].get('bound') is True and isinstance(state,dict)
             and all(type(state.get(k)) is int and state[k]==idx for k in ('field','getter')))
+
+
+def stations_ready(steps):
+    """Require a fresh destination readback. Counts cannot prove client replication."""
+    try:
+        if any('error' in r for r in steps):return False
+        before,after,retained=[r for r in steps if 'stations' in r]
+        if ([r['stations'] for r in (before,after,retained)]!=['before','after','retained']
+                or not before['t']<=after['t']<=retained['t']-8):return False
+        if any(r['expected']!=73 or r['bytes']!=16 or r['extra']!=0 for r in (before,after,retained)):return False
+        return all(r['entries']==r['matches']==r['bits']==73 for r in (after,retained))
+    except (ValueError,TypeError,KeyError):return False
 
 
 def selection_ready(rows):
@@ -221,6 +239,11 @@ def run(emit,watch=False):
     campaign=os.environ.get('BL2_CAMPAIGN_GUEST')=='1'
     normal=os.environ.get('BL2_LISTEN_GUEST')=='1'
     via_loader=os.environ.get('BL2_VIA_LOADER')=='1'
+    complete=os.environ.get('BL2_COMPLETED_WORLD')=='1'
+    first_layer=os.environ.get('BL2_FIRST_LAYER')=='1' or os.environ.get('BL2_DEFER_SCENES')=='1'
+    if complete and (not via_loader or os.environ.get('BL2_MISSION_TRACK')!='1'
+                     or os.environ.get('BL2_JOIN_FLOW')!='selection' or os.environ.get('BL2_MISSION_COUNT')!='287'):
+        raise SystemExit('Invalid completed experiment')
     if via_loader and (menu or staging or target!='Interlude_P' or guest!=campaign):
         raise SystemExit('Invalid dedicated Loader trial')
     if normal and not (watch and menu and guest and staging and view and not campaign
@@ -300,16 +323,17 @@ def run(emit,watch=False):
                 if shot_origin:
                     available=available and origin_ready(observations(game/'sdk_mods/origin.jsonl'))
                 if os.environ.get('BL2_MISSION_TRACK')=='1':
-                    available=available and mission_ready(observations(game/'sdk_mods/mission.jsonl'))
+                    available=available and mission_ready(observations(game/'sdk_mods/mission.jsonl'),complete=complete)
                 if guest and os.environ.get('BL2_REFRESH_CONTENT')=='1':
                     available=available and content_enumerated(lan_rows)
                 if via_loader:
                     steps=observations(game/'sdk_mods/loader.jsonl')
                     events=observations(game/'sdk_mods/compare.jsonl')
-                    available=available and loader_ready(steps,events,require_early=False)
+                    available=available and loader_ready(steps,events,require_early=first_layer)
+                    if complete:available=available and stations_ready(steps)
                 if campaign or via_loader:
                     available=available and campaign_ready(snap,observations(game/'sdk_mods/dlc.jsonl'),
-                        observations(game/'sdk_mods/startup.jsonl'),expected,target)
+                        observations(game/'sdk_mods/startup.jsonl'),expected,target,complete=complete)
                 if normal:
                     if normal_peer_allowed(staged,lan_rows,observations(game/'sdk_mods/startup.jsonl'),
                             udp_seconds,beacon_seconds):
@@ -319,6 +343,8 @@ def run(emit,watch=False):
                 elif available and assess(s,snap,udp_seconds,target)['dedicated']:
                     announced=True
                     if via_loader:emit(loader_confirmed=True,early_journal=loader_ready(steps,events))
+                    if complete:emit(completed_world=True,stations=73,no_active=True)
+                    if complete and not guest:deadline=min(deadline,now+12)
                     if campaign:emit(campaign_ready=True,missions=expected,dlc=36,compatibility=21,local=0)
                     emit(dedicated_map=target,server_no_local_player=True,lan_ready=discovery)
                 if guest and announced:

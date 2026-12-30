@@ -4,7 +4,7 @@ from types import SimpleNamespace as Record
 from unittest.mock import Mock, patch
 import tempfile
 import unittest
-from campaign import campaign, fields, visited_stations, world_seed as project_world
+from campaign import campaign, completed_seed, fields, visited_stations, world_seed as project_world
 from steam_session import seed_copy
 import world_seed
 from init_watch import iw_route, iw_get, iw_scalar, iw_names, iw_character, InitWatch
@@ -137,6 +137,76 @@ class VisitedStationsTests(unittest.TestCase):
                     b'\x82\x01\x01A',b'\x80\x01\x01'+self.record([b'Interlude']),
                     self.record([b'Interlude'])+self.record([]),self.record([b'Interlude'])[:-1]):
             with self.assertRaises(ValueError):visited_stations(raw)
+
+
+class CompletedSeedTests(unittest.TestCase):
+    """Synthetic protobuf data only. No installation or real saves are required."""
+    @staticmethod
+    def varint(value):
+        data=bytearray()
+        while value>127:
+            data.append(128|(value&127))
+            value>>=7
+        data.append(value)
+        return bytes(data)
+
+    @classmethod
+    def field(cls,key,value):
+        if isinstance(value,bytes):
+            return cls.varint(key*8+2)+cls.varint(len(value))+value
+        return cls.varint(key*8)+cls.varint(value)
+
+    @classmethod
+    def row(cls,i,changes=None):
+        pairs={1:f'GD_Synthetic.M_{i}'.encode(),2:4,3:0,4:0,5:b'\x01',6:0,8:0,10:1,11:50}
+        pairs.update(changes or {})
+        return b''.join(cls.field(k,v) for k,v in pairs.items() if v is not None)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rest=b''.join(cls.field(3,cls.row(i)) for i in range(1,287))
+
+    def record(self,changes=None,*,selected=b'',tail=b'',extra=b'',rest=None,mode=2):
+        f=self.field
+        page=f(2,selected)+f(3,self.row(0,changes)+tail)+(self.rest if rest is None else rest)
+        return (f(2,50)+f(7,2)+f(49,mode)+f(18,b'')*2+f(18,page)+extra)
+
+    def test_completed_projection_without_character_or_rewards(self):
+        sample=self.record({1:b'GD_Sample-A.M_One-B',3:1,4:9,5:b'\xe1\x03\x01',
+            6:2**64-1,7:b'\x01\x03\x07'},extra=self.field(1,b'private'))
+        seed=completed_seed(sample)
+        self.assertEqual(set(seed),{'mode','level','complete','active','missions'})
+        self.assertEqual((seed['mode'],seed['level'],seed['active'],seed['complete']),(2,50,None,True))
+        self.assertEqual(len(seed['missions']),287)
+        self.assertEqual(seed['missions'][0],dict(name='GD_Sample-A.M_One-B',status=4,
+            progress=[481,1],index=-1,subsets=[1,3,7],heard=True,stage=50,dlc=9))
+        self.assertEqual((seed['missions'][1]['dlc'],seed['missions'][1]['subsets']),(0,[]))
+        self.assertNotIn('private',str(seed))
+        with self.assertRaises(ValueError):project_world(sample)
+
+    def test_only_complete_unselected_uvhm(self):
+        for args in (dict(mode=1),dict(selected=b'GD_Synthetic.M_0'),dict(selected=b'!'),
+                     dict(rest=b''),dict(extra=self.field(49,2)),
+                     dict(extra=self.field(53,self.field(2,2**64-261))),
+                     dict(rest=self.rest+self.field(3,self.row(287)))):
+            with self.assertRaises(ValueError):completed_seed(self.record(**args))
+
+    def test_reject_unexpected_fields_and_unsupported_states(self):
+        for changes in ({1:b'gd_SYNTHETIC.m_1'},{1:b'GD_Test.M_0\n'},{2:1},{3:1},
+                        {4:1},{3:1,4:255},{6:256},{6:2**64-2},{7:b'\x01\x01'},
+                        {7:b'\x80\x02'},{8:1},{9:b'unknown'},{10:2},{11:0},{11:None}):
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                completed_seed(self.record(changes))
+        for tail in (self.field(2,4), self.field(5,b'\x01'),self.field(7,b'\x01')*2,
+                     b'\x2d'+bytes(4)):
+            with self.assertRaises(ValueError):completed_seed(self.record(tail=tail))
+
+    def test_only_bounded_nonnegative_packed_counters(self):
+        progress=[0,127,128,255,1<<25,(1<<31)-1]
+        encoded=b''.join(map(self.varint,progress))
+        self.assertEqual(completed_seed(self.record({5:encoded}))['missions'][0]['progress'],progress)
+        for raw in (1,b'',b'\x80',b'\x80\x00',self.varint(1<<31),b'\x01'*256):
+            with self.assertRaises(ValueError):completed_seed(self.record({5:raw}))
 
 
 class ReferenceTests(unittest.TestCase):

@@ -21,6 +21,7 @@
 !/read_wsg.py
 !/lzo1x.py
 !/world_seed.py
+!/test_completed_world.py
 !/mission_track.py
 !/test_mission_track.py
 !/map_start.py

@@ -5,7 +5,7 @@ import json
 import re
 
 
-def fields(data):
+def fields(data,*,schema=None):
     pos=0
     def varint():
         nonlocal pos
@@ -24,6 +24,8 @@ def fields(data):
         kind=tag&7
         key=tag>>3
         if key<=0 or key>=2**29:raise ValueError("invalid key")
+        if schema is not None and schema.get(key)!=kind:
+            raise ValueError("unsupported campaign field")
         if kind==0:
             value=varint()
         else:
@@ -120,6 +122,73 @@ def world_seed(data):
                                        index=index,heard=bool(one(m,10)),stage=one(m,11)))
     if result['active'] not in {m['name'] for m in result['missions'] if m['status']==1}:
         raise ValueError('Selected mission missing')
+    return result
+
+
+def _packed_counters(raw):
+    """Canonical protobuf varints for a bounded array of nonnegative Unreal ints."""
+    if not isinstance(raw,bytes) or not 1<=len(raw)<=255*5:
+        raise ValueError('Invalid packed counters')
+    result=[]
+    value=shift=0
+    for byte in raw:
+        if shift==28 and byte>7:
+            raise ValueError('Counter exceeds INT_MAX')
+        value|=(byte&127)<<shift
+        if byte&128:
+            shift+=7
+            continue
+        if shift and not byte or len(result)>=255:
+            raise ValueError('Invalid packed counter encoding')
+        result.append(value)
+        value=shift=0
+    if shift:raise ValueError('Truncated counter')
+    return result
+
+
+def completed_seed(data):
+    """Project only a completed UVHM journal. Keep the active-campaign reader separate."""
+    if not isinstance(data,bytes) or not 1<=len(data)<=1048576:
+        raise ValueError('Invalid decoded save')
+    save=fields(data)
+    if (len(save[18])!=3 or not all(isinstance(raw,bytes) for raw in save[18])
+            or any(len(save[k])!=1 or type(save[k][0]) is not int for k in (2,7,49))):
+        raise ValueError('Invalid completed campaign header')
+    try:meta=campaign(data)
+    except TypeError as exc:raise ValueError('Invalid campaign metadata') from exc
+    if (meta['last']!=2 or meta['completed_modes']!=2 or meta['op']!=0
+            or not 1<=meta['level']<=80):
+        raise ValueError('Completed campaign requires UVHM OP0')
+    page=fields(save[18][2],schema={1:0,2:2,3:2})
+    if (page[1] not in ([],[2]) or page[2] not in ([],[b'']) or len(page[3])!=287):
+        raise ValueError('Expected a complete journal with no selected mission')
+    result=dict(mode=2,level=meta['level'],active=None,complete=True,missions=[])
+    schema={1:2,2:0,3:0,4:0,5:2,6:0,7:2,8:0,10:0,11:0}
+    seen=set()
+    for raw in page[3]:
+        m=fields(raw,schema=schema)
+        if any(len(m[k])!=1 for k in schema if k!=7) or len(m[7])>1:
+            raise ValueError('Missing or repeated completed mission fields')
+        # Aster has an actual hyphenated package and mission name.
+        name=one(m,1)
+        if (len(name)>130 or not re.fullmatch(rb'(?i)gd_[a-z0-9_-]+(?:[.][a-z0-9_-]+)+',name)
+                or name.lower() in seen):
+            raise ValueError('Invalid or duplicate mission name')
+        seen.add(name.lower())
+        dlc=one(m,4)
+        if (one(m,3)!=int(dlc!=0) or dlc not in (0,1,3,4,5,9,10,19,20,22)
+                or one(m,2)!=4 or one(m,8)!=0 or one(m,10) not in (0,1)
+                or not 1<=one(m,11)<=100):
+            raise ValueError('Unsupported mission state or content')
+        index=one(m,6)
+        if index==2**64-1:index=-1
+        subsets=_packed_counters(one(m,7)) if m[7] else []
+        if (index>255 or len(set(subsets))!=len(subsets)
+                or any(i>255 for i in subsets)):
+            raise ValueError('Invalid objective set indices')
+        result['missions'].append(dict(name=name.decode('ascii'),status=4,stage=one(m,11),
+            progress=_packed_counters(one(m,5)),index=index,subsets=subsets,
+            heard=bool(one(m,10)),dlc=dlc))
     return result
 
 

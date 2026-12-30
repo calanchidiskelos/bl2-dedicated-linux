@@ -10,6 +10,7 @@ from unittest.mock import patch, Mock
 import lab
 import steam_session
 from mission_track import MissionTrack, mission_changes
+from play_probe import PlayProbe
 
 
 class MissionTests(unittest.TestCase):
@@ -163,3 +164,101 @@ class MissionTests(unittest.TestCase):
             self.assertEqual(mission_changes(before,dict(missions=[item])),[])
         delta=mission_changes(before,dict(missions=[dict(a,group=1,progress=[1,0])]))
         self.assertEqual(delta,[dict(idx=15,counters=[0],group_changed=True,status_changed=False)])
+
+
+class CompletedJournalTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path=Path(tmp.name)/'mission.jsonl'
+        refs=[dict(name='GD_Test.M_Test'+str(i),status=4) for i in range(287)]
+        self.seed=Obj(seed=dict(complete=True,active=None,missions=refs),target='interlude_p',
+                      verified=True,accepted=True,recheck=None,stage='retained',locate=Mock())
+        self.rows=[Obj(MissionDef=Obj(_path_name=lambda n=r['name']:n,status=4)) for r in refs]
+        self.tracker=Obj(ActiveMission=None,GetActiveMission=lambda:None,bDataValidated=True,
+                         MissionList=self.rows,GetMissionStatus=lambda m:m.status,SetActiveMission=Mock())
+        hooks=Obj(Type=Obj(POST=1,PRE=2,POST_UNCONDITIONAL=3),add_hook=Mock())
+        self.watch=Obj(start=time.monotonic(),sdk=Obj(find_all=lambda _:[],hooks=hooks),
+                       guest_counts=dict(ApplyInventorySaveGameData=1,ClientValidateMissionData=1))
+        self.track=MissionTrack(self.path,self.watch,self.seed)
+        self.engine=Obj(GamePlayers=[],DLCManager=Obj(InstalledContent=[1]*36,RejectedContent=[]))
+        gri=Obj(MissionTracker=self.tracker,PRIArray=[],StartGameState=2,GetCurrPlaythrough=lambda:2)
+        game=Obj(StartGameState=2,GameReplicationInfo=gri,Class=Obj(Name='WillowCoopGameInfo'),
+                 NumPlayers=0,MaxPlayers=1)
+        self.world=Obj(_path_name=lambda:'Interlude_P.TheWorld',NetMode=1,TimeSeconds=10,
+                       PreparingLevelNames=[],StreamingLevels=[1],Game=game,GRI=gri)
+
+    def poll(self):
+        self.track.poll(self.world,self.engine,Obj(done=True))
+
+    def logs(self):
+        return [json.loads(line) for line in self.path.read_text().splitlines()]
+
+    def test_completed_requires_unique_finished_missions_and_no_selection(self):
+        rows=self.seed.seed['missions']
+        for values in (dict(active=rows[0]['name']),dict(missions=rows[:-1]),
+                       dict(missions=rows[:-1]+rows[:1]),dict(missions=[dict(rows[0],status=1)]+rows[1:])):
+            with patch.dict(self.seed.seed,values),self.assertRaises(ValueError):
+                MissionTrack(self.path,self.watch,self.seed)
+
+    def test_two_readbacks_then_observe_guest_only(self):
+        self.poll()
+        self.world.TimeSeconds=13
+        self.poll()
+        self.assertFalse(self.track.ready)
+        self.world.TimeSeconds=14
+        self.poll()
+        self.assertTrue(self.track.ready)
+        expected=dict(field=None,getter=None)
+        self.assertEqual([{k:v for k,v in x.items() if k!='t'} for x in self.logs()],
+            [dict(before=expected,saved=None,complete=True),
+             dict(retained=expected,ready=True,bound=False,complete=True)])
+        self.assertFalse(self.track.bind())
+        self.world.Game.StartGameState=self.world.GRI.StartGameState=4
+        self.world.Game.NumPlayers=1
+        pri=Obj(ExpLevel=51,bSaveGameLoaded=True)
+        pc=Obj(WorldInfo=self.world,PlayerReplicationInfo=pri,bDeleteMe=False,
+               Class=Obj(Name='WillowPlayerController'))
+        self.world.GRI.PRIArray=[pri]
+        pri.Owner=pc
+        pc.Pawn=Obj(WorldInfo=self.world,bDeleteMe=False,Controller=pc)
+        self.poll()
+        self.assertTrue(self.track.entered)
+        self.track.request(pc,Obj(Mission=self.rows[0].MissionDef),None,None)
+        self.world.TimeSeconds+=3
+        self.poll()
+        self.track.finish(self.world,self.engine)
+        self.assertEqual([x.get('phase') for x in self.logs()[2:]],['entry','before_logout'])
+        self.assertIsNone(self.tracker.ActiveMission)
+        self.assertEqual(self.track.requests,0)
+        self.seed.locate.assert_not_called()
+        self.watch.sdk.hooks.add_hook.assert_not_called()
+        self.tracker.SetActiveMission.assert_not_called()
+
+    def test_reject_initial_selection_or_late_changes(self):
+        with patch.object(self.tracker,'ActiveMission',self.rows[0].MissionDef):
+            self.poll()
+            self.assertTrue(self.track.ended)
+            self.assertFalse(self.track.ready)
+        for obj,key,bad in ((self.tracker,'GetActiveMission',lambda:self.rows[0].MissionDef),
+                            (self.tracker,'bDataValidated',False),
+                            (self.rows[0].MissionDef,'status',1),
+                            (self.rows[0],'MissionDef',self.rows[1].MissionDef)):
+            self.track=MissionTrack(self.path,self.watch,self.seed)
+            self.poll()
+            self.world.TimeSeconds+=4
+            with patch.object(obj,key,bad):self.poll()
+            self.assertTrue(self.track.ended)
+            self.assertFalse(self.track.ready)
+
+    def test_play_probe_never_requests_a_mission(self):
+        probe=PlayProbe(self.path,self.watch)
+        probe.poll(self.world,self.engine,self.seed)
+        hooks=[call.args[0].split(':')[-1] for call in self.watch.sdk.hooks.add_hook.call_args_list]
+        self.assertIn('BeginFire',hooks)
+        self.assertNotIn('ServerSetActiveMission',hooks)
+        self.assertNotIn('SetActiveMission',hooks)
+        self.assertEqual(probe.journal(self.world,None,self.seed),
+                         dict(completed_campaign=True,selected=False,selected_field=False,data_valid=True))
+        self.tracker.SetActiveMission.assert_not_called()
+        self.seed.locate.assert_not_called()

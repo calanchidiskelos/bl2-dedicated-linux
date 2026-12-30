@@ -31,6 +31,80 @@ def cg_id(obj):
         return last
 
 
+def cg_upstream(sdk,action):
+    """Bounded reverse walk of static links inside the garage action's own sequence."""
+    root=iw_route(action)
+    owner=root.rsplit('.',1)[0]
+    parent=iw_get(action,'ParentSequence')
+    if iw_route(parent)!=owner:
+        # A stock SequenceOp does not always expose ParentSequence.
+        parent=next((x for x in islice(sdk.find_all('Engine.Sequence'),96)
+                     if iw_route(x)==owner),None)
+    if parent is None:return dict(unavailable=True)
+    nodes={}
+    links={}
+    result=dict(nodes=[],edges=[],limited=False)
+    def bounded(obj,field,n):
+        items=cg_list(obj,field,n+1)
+        if len(items)>n:result['limited']=True
+        return items[:n]
+    for i,node in enumerate(bounded(parent,'SequenceObjects',384)):
+        name=iw_route(node)
+        if name.rsplit('.',1)[0]!=owner:continue
+        nodes[name]=(i,node)
+    if root not in nodes:return dict(unavailable=True,limited=result['limited'])
+    result['root']=nodes[root][0]
+    budget=768
+    for src,(_,node) in nodes.items():
+        if not budget:
+            result['limited']=True
+            break
+        for pin_idx,pin in enumerate(bounded(node,'OutputLinks',12)):
+            for link in bounded(pin,'Links',12):
+                if not budget:
+                    result['limited']=True
+                    break
+                budget-=1
+                dst=iw_route(iw_get(link,'LinkedOp'))
+                if dst not in nodes:continue
+                target=iw_get(link,'InputLinkIdx')
+                links.setdefault(dst,[]).append((src,pin_idx,
+                    target if type(target) is int and 0<=target<128 else None,
+                    cg_flags(pin,('bDisabled','bDisabledPIE','bHasImpulse'))))
+    # Export numeric ordinals and a closed vocabulary, never comments, pin labels,
+    # player names, arbitrary object paths, custom event names or variable values.
+    queue=[(root,0)]
+    seen={root}
+    for dest,depth in queue:
+        i,node=nodes[dest]
+        key=cg_id(node) or ''
+        safe=re.fullmatch(r'Seq(?:Event_(?:LevelLoaded|RemoteEvent|Touch|SequenceActivated|MissionStatusChanged)'
+                          r'|Act_(?:Interp|Toggle|Gate|Delay|Log|ApplyBehavior|ActivateRemoteEvent|ChangeCollision)'
+                          r'|Cond_(?:CompareBool|CompareInt|CompareFloat|MissionStatus))_[0-9]{1,6}',key)
+        info=dict(id=i,depth=depth,kind=key if safe else 'other',
+                  **cg_flags(node,('bEnabled','bRegistered','bActive','bClientSideOnly','bOpen','bDisabled')))
+        for field in ('ActivateCount','MaxTriggerCount'):
+            value=iw_get(node,field)
+            if type(value) is int and 0<=value<=100000:info[field]=value
+        cond=iw_get(node,'CustomEnableCondition')
+        if cond is not None:
+            mission=iw_get(cond,'LinkedMission')
+            info['condition']=dict(has_mission=mission is not None,
+                roland=str(iw_get(mission,'Name')).lower()=='m_ep6_rescueroland',
+                prison_objective=str(iw_get(iw_get(cond,'LinkedObjective'),'Name')).lower()=='gettotheprisonbot',
+                **cg_flags(cond,('bInvert','bNegate','bEnabled')))
+        result['nodes'].append(info)
+        for src,output,inp,flags in links.get(dest,()):
+            if depth>=5 or len(result['edges'])>=32 or (src not in seen and len(seen)>=20):
+                result['limited']=True
+                break
+            result['edges'].append(dict(src=nodes[src][0],dst=i,output=output,input=inp,**flags))
+            if src not in seen:
+                seen.add(src)
+                queue.append((src,depth+1))
+    return result
+
+
 class CompareGarage:
     def __init__(self,sdk,emit):
         self.sdk=sdk
@@ -94,5 +168,8 @@ class CompareGarage:
                     out['bindings'][key]=dict(doors=sorted(linked),
                         position=round(pos,3) if type(pos) in (float,int) and math.isfinite(pos) else None,
                         **cg_flags(action,('bActive','bIsPlaying','bReversePlayback','bPaused')))
+                    if key=='SeqAct_Interp_3' and 'upstream' not in out:
+                        try:out['upstream']=cg_upstream(self.sdk,action)
+                        except Exception:out['upstream']=dict(unavailable=True)
                 if len(out['bindings'])>=16:break
         return out

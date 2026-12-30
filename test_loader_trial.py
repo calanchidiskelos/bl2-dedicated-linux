@@ -149,6 +149,76 @@ class LoaderTests(unittest.TestCase):
         self.seed.apply.assert_not_called()
         self.world.ServerTravel.assert_not_called()
 
+    def test_early_restoration_requires_all_layers_before_readiness(self):
+        self.probe.first_layer=True
+        self.poll()
+        self.world._path_name=lambda:'Interlude_P.TheWorld'
+        self.world.GRI.MissionTracker.bDataValidated=False
+        self.world.StreamingLevels=[Obj(bShouldBeVisible=True,LoadedLevel=None,bIsVisible=False) for _ in range(6)]
+        for i,layer in enumerate(self.world.StreamingLevels):
+            layer.LoadedLevel=Obj()
+            self.poll()
+            self.assertEqual(self.probe.phase,'travel')
+            layer.bIsVisible=True
+            self.poll()
+            self.assertEqual(self.seed.apply.call_count,2)
+            self.assertEqual(self.probe.phase,'mapped' if i==5 else 'travel')
+        self.assertTrue(self.seed.verified)
+        self.world.TimeSeconds+=10
+        self.poll()
+        self.assertEqual(self.probe.phase,'retained')
+
+    def test_fail_closed_if_first_visible_level_already_missed(self):
+        self.probe.first_layer=True
+        self.commit()
+        self.assertTrue(self.probe.failed)
+        self.assertEqual(self.seed.apply.call_count,1)
+
+    def defer_target(self):
+        self.probe.defer=True
+        self.poll()
+        self.world._path_name=lambda:'Interlude_P.TheWorld'
+        self.world.GRI.MissionTracker.bDataValidated=False
+        self.world.StreamingLevels=[
+            Obj(PackageName='Interlude_'+x,bShouldBeVisible=x!='Px',bShouldBeLoaded=x!='Px',
+                LoadedLevel=None,bIsVisible=False,bIsRequestingUnloadAndRemoval=False)
+            for x in ('Px','Combat','Dynamic','Audio','Light','FX','Skybox')]
+        self.poll()
+        self.assertEqual(self.probe.held,self.world.StreamingLevels[1:3])
+        for layer in self.world.StreamingLevels[1:]:
+            layer.LoadedLevel=Obj()
+            layer.bIsVisible=layer.bShouldBeVisible
+
+    def test_deferred_visibility_restored_before_full_map_checks(self):
+        self.defer_target()
+        self.poll()
+        self.assertFalse(self.probe.failed)
+        self.assertFalse(self.probe.held)
+        self.assertEqual(self.probe.phase,'travel')
+        self.assertEqual(self.seed.apply.call_count,2)
+        for layer in self.world.StreamingLevels[1:]:
+            self.assertTrue(layer.bShouldBeVisible)
+            layer.bIsVisible=True
+        self.poll()
+        self.assertEqual(self.probe.phase,'mapped')
+        self.assertFalse(self.world.StreamingLevels[0].bShouldBeVisible)
+
+    def test_release_on_journal_error_or_changed_streaming(self):
+        self.defer_target()
+        self.seed.apply.side_effect=ValueError()
+        self.poll()
+        self.assertTrue(self.probe.failed)
+        self.assertFalse(self.probe.held)
+        self.assertTrue(all(x.bShouldBeVisible for x in self.world.StreamingLevels[1:]))
+
+    def test_stop_if_engine_starts_layer_before_requested(self):
+        self.defer_target()
+        self.probe.held[0].bIsVisible=True
+        self.poll()
+        self.assertTrue(self.probe.failed)
+        self.assertFalse(self.probe.held)
+        self.assertEqual(self.seed.apply.call_count,1)
+
     def test_wait_for_visible_destination(self):
         self.poll()
         self.world._path_name=lambda:'Interlude_P.TheWorld'
@@ -173,6 +243,14 @@ class LoaderTests(unittest.TestCase):
         for args in ([],['--guest'],['--listen-guest'],['--campaign-guest']):
             with patch('sys.argv',['lab.py','.','steam-travel','--via-loader',*args]):
                 with self.assertRaisesRegex(SystemExit,'Loader'):lab.main()
+
+    def test_completed_cli_rejects_crossed_experiments(self):
+        for flags in (['--completed-world'],['--defer-scenes'],['--completed-world','--via-loader','--station-check'],
+                      ['--completed-world','--via-loader','--resume-journal','trial-12345678'],
+                      ['--completed-world','--via-loader','--defer-scenes','--first-layer'],
+                      ['--first-layer','--campaign-guest']):
+            with patch('sys.argv',['lab.py','.','steam-travel','--join-flow','selection',*flags]):
+                with self.assertRaisesRegex(SystemExit,'Completed world|Deferred layers|First layer'):lab.main()
 
 
 class StationTests(unittest.TestCase):
@@ -240,6 +318,26 @@ class StationTests(unittest.TestCase):
         self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
         self.assertFalse(lt_stations(self.gri,self.names,Mock(),False,self.sdk))
 
+    def test_completed_catalog_resolves_only_the_known_collision(self):
+        names=['Interlude','Sanctuary','Cliffs']+['Synthetic'+str(i) for i in range(70)]
+        def place(parent,key,out=False):
+            return Obj(Name=key,Class=Obj(Name='FastTravelStationDefinition'),bSendOnly=out,
+                       _path_name=lambda:parent+'.'+key)
+        self.catalog=[place('GD_FastTravelStations' if i<32 else 'GD_Sage_FastTravel',key,i>=63)
+                      for i,key in enumerate(names)]
+        self.catalog.extend([place('GD_Sage_FastTravel','Cliffs'),place('GD_Example','Unvisited')])
+        query=Obj(_properties=lambda:[self.arg,Obj(Name='ReturnValue',PropertyFlags=128)],
+                  _path_name=lambda:'WillowGame.WillowGameReplicationInfo:IsStationInList')
+        self.gri.IsStationInList=Mock(_func=query,return_value=True)
+        sink=Mock()
+        self.assertTrue(lt_stations(self.gri,names,sink,True,self.sdk,True))
+        sink.assert_any_call(registered=73)
+        self.assertEqual(self.gri.AddFastTravelLocation.call_count,72)
+        self.gri.AddFastTravelLocation.reset_mock()
+        self.catalog[-2]=place('GD_Sage_FastTravel','Sanctuary')
+        self.assertFalse(lt_stations(self.gri,names,Mock(),True,self.sdk,True))
+        self.gri.AddFastTravelLocation.assert_not_called()
+
     def test_multiple_foreign_definitions_or_bad_paths_cannot_be_applied(self):
         self.catalog[1]._path_name=lambda:'GD_Other.Zone.Sanctuary'
         self.catalog[0]._path_name=lambda:'GD_Other.Zone.Interlude'
@@ -252,6 +350,24 @@ class StationTests(unittest.TestCase):
 
 
 class LoaderGateTests(unittest.TestCase):
+    def test_completed_gate_checks_mission_and_station_readbacks(self):
+        from steam_session import stations_ready,mission_ready
+        loc=dict(expected=73,entries=73,matches=73,extra=0,bits=73,bytes=16)
+        steps=[dict(loc,stations='before',entries=0,matches=0,bits=0,t=0),
+               dict(loc,stations='after',t=1),dict(loc,stations='retained',t=10)]
+        self.assertTrue(stations_ready(steps))
+        for bad in (steps[:2],steps[1:],steps[::-1],steps+[dict(error='lost')]):
+            self.assertFalse(stations_ready(bad))
+        for key,bad in dict(t=6,entries=71,matches=72,bits=0,extra=1,bytes=8).items():
+            with patch.dict(steps[-1],{key:bad}):self.assertFalse(stations_ready(steps))
+        state=dict(field=None,getter=None)
+        rows=[dict(before=state,saved=None,complete=True),
+              dict(retained=state,ready=True,bound=False,complete=True)]
+        self.assertTrue(mission_ready(rows,complete=True))
+        self.assertFalse(mission_ready(rows))
+        for key,bad in dict(ready=False,bound=True,complete=False,retained={}).items():
+            with patch.dict(rows[-1],{key:bad}):self.assertFalse(mission_ready(rows,complete=True))
+
     def setUp(self):
         self.steps=[dict(phase='journal',ready=True,t=1),
                     dict(phase='journal',accepted=True,verified=True,validated=True,t=2),

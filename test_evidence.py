@@ -35,6 +35,22 @@ class CampaignReadiness(unittest.TestCase):
         self.rows[-1]['count']=1
         self.assertFalse(self.ready())
 
+    def test_completed_reference_requires_subsets_and_no_selection(self):
+        from unittest.mock import patch
+        self.world['world']='Interlude_P'
+        self.content['world']=self.rows[0]['world']='interlude_p'
+        def verify(complete=True):
+            return campaign_ready([self.world],[self.content],self.rows,287,'Interlude_P',complete=complete)
+        for r in self.rows[1:3]:
+            r.update(complete=True,statuses=287,progress=287,sets=287,resolved=287,subsets=287,
+                     mismatches=[],selected=False,selected_field=False,no_active=True)
+        self.assertTrue(verify())
+        self.assertFalse(verify(False))
+        for r in self.rows[1:3]:
+            for key,wrong in dict(statuses=286,subsets=286,mismatches=[[3]],complete=False,
+                                  selected=True,selected_field=True,no_active=False).items():
+                with patch.dict(r,{key:wrong}):self.assertFalse(verify())
+
     def test_interlude_requires_matching_world_content_and_observer(self):
         def check():
             return campaign_ready([self.world],[self.content],self.rows,16,'Interlude_P')

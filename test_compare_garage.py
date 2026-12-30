@@ -51,3 +51,50 @@ class CompareGarageTests(unittest.TestCase):
         json.dumps(result,allow_nan=False)
         self.door.WorldInfo=None
         self.assertEqual(self.sample()['doors'],{})
+
+    def upstream_setup(self):
+        prefix='Interlude_Dynamic.TheWorld:PersistentLevel.Main_Sequence'
+        root=self.items['Engine.SeqAct_Interp'][0]
+        root._path_name=lambda:prefix+'.SeqAct_Interp_3'
+        def link(to):
+            return [Obj(bDisabled=False,LinkDesc='private',Links=[Obj(LinkedOp=to,InputLinkIdx=1)])]
+        gate=Obj(_path_name=lambda:prefix+'.SeqAct_Gate_4',bOpen=False,OutputLinks=link(root))
+        custom=Obj(_path_name=lambda:prefix+'.SeqAct_private_9',ObjComment='private',
+                   OutputLinks=link(gate))
+        self.event.OutputLinks=link(custom)
+        outside=Obj(_path_name=lambda:'Interlude_Audio.TheWorld:PersistentLevel.SeqAct_Log_42',
+                    OutputLinks=link(root))
+        parent=Obj(_path_name=lambda:prefix,SequenceObjects=[root,gate,custom,self.event,outside])
+        self.items['Engine.Sequence']=[parent]
+        return root,gate,parent
+
+    def test_upstream_only_in_the_same_sequence_without_user_labels(self):
+        root,gate,parent=self.upstream_setup()
+        first=self.sample()['upstream']
+        self.assertEqual(first['root'],0)
+        self.assertEqual([x['id'] for x in first['nodes']],[0,1,2,3])
+        self.assertEqual([x['kind'] for x in first['nodes']],
+                         ['SeqAct_Interp_3','SeqAct_Gate_4','other','SeqEvent_LevelLoaded_10'])
+        self.assertTrue(first['nodes'][3]['condition']['roland'])
+        self.assertTrue(first['nodes'][3]['condition']['prison_objective'])
+        self.assertFalse(first['nodes'][1]['bOpen'])
+        self.assertEqual(first['edges'][0],dict(src=1,dst=0,output=0,input=1,bDisabled=False))
+        self.assertNotIn('private',json.dumps(first,allow_nan=False))
+        root.ParentSequence=parent
+        del self.items['Engine.Sequence']
+        self.assertEqual(first,self.sample()['upstream'])
+        gate.bOpen=True
+        self.assertTrue(self.sample()['upstream']['nodes'][1]['bOpen'])
+
+    def test_upstream_bounds_and_cycles_preserve_the_door_probe(self):
+        root,gate,parent=self.upstream_setup()
+        gate.OutputLinks[0].Links.append(Obj(LinkedOp=gate))
+        parent.SequenceObjects.extend([None]*400)
+        result=self.sample()['upstream']
+        self.assertTrue(result['limited'])
+        self.assertEqual(len(result['nodes']),4)
+        self.assertEqual(len(result['edges']),4)
+        del self.items['Engine.Sequence']
+        result=self.sample()
+        self.assertTrue(result['upstream']['unavailable'])
+        self.assertIn('SeqAct_Interp_3',result['bindings'])

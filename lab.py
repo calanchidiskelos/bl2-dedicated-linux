@@ -34,6 +34,9 @@ def main():
     cli.add_argument('--private-audio',action='store_true',help='Try an ephemeral virtual output in the private lab only')
     cli.add_argument('--compare-init',action='store_true',help='Collect comparable startup, AI and dialogue observations on Interlude')
     cli.add_argument('--via-loader',action='store_true',help='Dedicated Interlude via a private Loader world')
+    cli.add_argument('--completed-world',action='store_true',help='Test a completed UVHM campaign on Interlude, including visited stations')
+    cli.add_argument('--first-layer',action='store_true',help='Initialize the journal after the first visible sublevel')
+    cli.add_argument('--defer-scenes',action='store_true',help='Defer Combat and Dynamic activation until the completed journal is restored')
     cli.add_argument('--station-check',action='store_true',help='Test visited stations in the disposable empty Loader trial')
     cli.add_argument('--resume-journal',action='append',default=[],
                      help='Apply a closed trial in order. Repeat for each subsequent partial journal.')
@@ -42,6 +45,13 @@ def main():
     cli.add_argument('--instant-bullets',action='store_true',help='Try the stock hit scan pathway only for bullets fired by the verified guest')
     cli.add_argument('--map', dest='target', choices=['Interlude_P','Glacial_P','SouthernShelf_P','Sanctuary_P'], default='Interlude_P')
     opt = cli.parse_args()
+    need(not opt.defer_scenes or (opt.completed_world and not opt.first_layer and not opt.campaign_guest),
+         'Deferred layers need an empty completed world')
+    need(not opt.completed_world or (opt.via_loader and opt.join_flow=='selection'
+         and not opt.station_check and not opt.resume_journal),
+         'Completed world requires a private Loader test')
+    need(not opt.first_layer or (opt.via_loader and opt.join_flow=='selection' and not opt.campaign_guest),
+         'First layer requires an empty Loader run')
     need(not opt.station_check or (opt.via_loader and not (opt.campaign_guest or opt.guest or opt.listen_guest)),
          'Station check requires an empty Loader run')
     need(not opt.via_loader or (opt.compare_init and opt.early_journal and opt.mode=='steam-travel'
@@ -167,6 +177,9 @@ def main():
         if opt.early_journal:env['BL2_EARLY_JOURNAL']='1'
         if opt.compare_init:env['BL2_COMPARE_INIT']='1'
         if opt.via_loader:env['BL2_VIA_LOADER']='1'
+        if opt.completed_world:env['BL2_COMPLETED_WORLD']='1'
+        if opt.first_layer:env['BL2_FIRST_LAYER']='1'
+        if opt.defer_scenes:env['BL2_DEFER_SCENES']='1'
         if opt.station_check:env['BL2_STATION_CHECK']='1'
         if opt.private_audio:
             env['BL2_LAB_AUDIO']='1'

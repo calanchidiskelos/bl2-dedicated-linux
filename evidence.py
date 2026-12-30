@@ -82,9 +82,12 @@ def content_enumerated(rows):
     return False
 
 
-def campaign_ready(world,content,startup,expected,target='Glacial_P',via_loader=False):
+def campaign_ready(world,content,startup,expected,target='Glacial_P',via_loader=False,*,complete=False):
     """Require independent, matching evidence from the current isolated run."""
-    if type(expected) is not int or not 1<=expected<=128:return False
+    if type(expected) is not int or type(complete) is not bool:return False
+    if complete:
+        if expected!=287 or target!='Interlude_P' or via_loader:return False
+    elif not 1<=expected<=128:return False
     if target not in ('Glacial_P','Interlude_P'):return False
     if type(via_loader) is not bool or (via_loader and target!='Interlude_P'):return False
     target=target.lower()
@@ -115,6 +118,9 @@ def campaign_ready(world,content,startup,expected,target='Glacial_P',via_loader=
         if [x['bootstrap'] for x in checks]!=['readback','retained'] or not checks[1]['t']-checks[0]['t']>=8:
             return False
         for check in checks:
+            if complete and (check.get('complete') is not True or check.get('no_active') is not True
+                    or check.get('subsets')!=expected or check.get('selected') is not False
+                    or check.get('selected_field') is not False or check.get('mismatches')!=[]):return False
             if (not check['journal_matches'] is True or check['mode']!=2
                     or any(check[k]!=expected for k in ('statuses','sets','progress','resolved'))):
                 return False

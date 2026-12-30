@@ -1,7 +1,7 @@
 """One-shot application in the empty world. Only observe after a guest joins."""
 
 if __name__=='world_seed':
-    from init_watch import iw_interlude,iw_route,iw_get,iw_names,iw_scalar,iw_call
+    from init_watch import iw_interlude,iw_route,iw_get,iw_names,iw_scalar,iw_call,iw_func
 
 
 class WorldSeed:
@@ -12,6 +12,13 @@ class WorldSeed:
         self.sdk=sdk
         self.watch=watch
         self.seed=projection
+        self.complete=projection.get('complete') is True
+        if self.complete:
+            rows=projection['missions']
+            if (projection['mode']!=2 or projection['active'] is not None or len(rows)!=287
+                    or len({r['name'].lower() for r in rows})!=287
+                    or any(r['status']!=4 or not isinstance(r['subsets'],list) for r in rows)):
+                raise ValueError('Invalid completed journal')
         self.attempted=False
         self.stage='precheck'
         self.recheck=None
@@ -44,6 +51,13 @@ class WorldSeed:
         for item in tracker.MissionList:
             mission=iw_get(item,'MissionDef',iw_get(item,'Mission'))
             if mission is not None:definitions[iw_route(mission).lower()]=mission
+        if self.complete:
+            # Every definition must be part of this world's own tracker.
+            found=[definitions.get(m['name'].lower()) for m in self.seed['missions']]
+            missing=[i for i,d in enumerate(found) if d is None]
+            if missing:
+                self.log(definitions=len(definitions),missing_count=len(missing),missing_indices=missing[:5])
+            return found
         for row in self.seed['missions']:
             key=row['name'].lower()
             if key not in definitions:
@@ -53,44 +67,101 @@ class WorldSeed:
                 except Exception:pass
         return [definitions.get(m['name'].lower()) for m in self.seed['missions']]
 
+    def subset_schema(self,tracker):
+        """Check the nested array against the active set type before assigning objects."""
+        try:
+            fn=iw_func(tracker,'InitializeWorldMissionState')
+            prop,=[p for p in fn._properties() if str(p.Name)=='InMissionList']
+            fields={str(p.Name):p for p in prop.Inner.Struct._properties()}
+            active=fields['ActiveObjectiveSet']
+            sub=fields['SubObjectiveSets'].Inner
+            kind=str(sub.Class.Name)
+            route=iw_route(iw_get(sub,'PropertyClass'))
+            self.log(subset_type=kind,subset_class=route,active_class=iw_route(active.PropertyClass))
+            return (kind=='ObjectProperty' and bool(route) and route==iw_route(active.PropertyClass))
+        except Exception as exc:
+            self.log(subset_schema_error=type(exc).__name__)
+            return False
+
+    @staticmethod
+    def subsets(mission,row):
+        groups=mission.ObjectiveSetDefs
+        indexes=row['subsets']
+        if len(set(indexes))!=len(indexes) or any(
+                type(i) is not int or not 0<=i<len(groups) or groups[i] is None for i in indexes):
+            raise ValueError('Invalid subobjective set')
+        return [groups[i] for i in indexes]
+
     def snapshot(self,gri,tracker):
         defs=self.locate(tracker)
         matches=0
         stages=0
         sets=0
         progress=0
+        subsets=0
         mission_levels=[]
         differs=[]
-        for row,mission in zip(self.seed['missions'],defs):
+        # Index a single view of the list. Repeated SDK scans are costly on a
+        # complete campaign, particularly during guest observations.
+        entries={}
+        for item in tracker.MissionList:
+            obj=iw_get(item,'MissionDef',iw_get(item,'Mission'))
+            if obj is not None:entries[iw_route(obj).lower()]=item
+        mismatches=[]
+        for i,(row,mission) in enumerate(zip(self.seed['missions'],defs)):
             if mission is None:continue
             if row['status']==1:
                 region=iw_get(mission,'GameStageRegion')
                 mission_levels.append([row['stage'],iw_scalar(iw_get(mission,'GameStage')),
                     iw_scalar(iw_get(region,'GameStage')),iw_scalar(iw_get(mission,'bGameStageLocked'))])
-            if int(tracker.GetMissionStatus(mission))==row['status']:matches+=1
+            status=int(tracker.GetMissionStatus(mission))
+            if status==row['status']:matches+=1
             actual=iw_scalar(iw_get(mission,'GameStage'))
             if actual==row['stage']:stages+=1
             else:differs.append([row['stage'],actual])
-            for item in tracker.MissionList:
-                if iw_get(item,'MissionDef',iw_get(item,'Mission'))!=mission:continue
+            item=entries.get(row['name'].lower())
+            if item is not None and iw_get(item,'MissionDef',iw_get(item,'Mission'))==mission:
                 try:
-                    if list(item.ObjectivesProgress)==row['progress']:progress+=1
+                    same_progress=list(item.ObjectivesProgress)==row['progress']
+                    if same_progress:progress+=1
                     target=None if row['index']==-1 else mission.ObjectiveSetDefs[row['index']]
                     if item.ActiveObjectiveSet==target:sets+=1
-                except Exception:pass
-                break
+                    if self.complete:
+                        same_subsets=list(item.SubObjectiveSets)==self.subsets(mission,row)
+                        if same_subsets:subsets+=1
+                        if (not same_subsets or not same_progress or item.ActiveObjectiveSet!=target
+                                or status!=4) and len(mismatches)<5:
+                            mismatches.append([i,status,same_progress,item.ActiveObjectiveSet==target,same_subsets])
+                except Exception as exc:
+                    if self.complete and len(mismatches)<5:mismatches.append([i,type(exc).__name__])
         mode=int(gri.GetCurrPlaythrough())
         self.verified=bool(self.accepted and mode==self.seed['mode'] and
                            progress==sets==matches==len(defs) and matches>0)
+        active=tracker.GetActiveMission()
+        field=iw_get(tracker,'ActiveMission',False)
+        extra={}
+        if self.complete:
+            no_active=active is None and field is None
+            self.verified=bool(self.verified and subsets==len(defs)==len(tracker.MissionList)
+                               and no_active and iw_get(tracker,'bDataValidated') is True)
+            extra=dict(no_active=no_active,subsets=subsets,complete=True,mismatches=mismatches)
+            differs=differs[:5]
+        selected=(self.seed['active'] or '').lower()
         self.log(mode=mode,resolved=sum(x is not None for x in defs),journal_matches=self.verified,
                  statuses=matches,stages=stages,sets=sets,progress=progress,
                  active_levels=mission_levels,level_changes=differs,
-                 selected_field=iw_route(iw_get(tracker,'ActiveMission')).lower()==self.seed['active'].lower(),
-                 selected=iw_route(tracker.GetActiveMission()).lower()==self.seed['active'].lower())
+                 selected_field=bool(selected and iw_route(field).lower()==selected),
+                 selected=bool(selected and iw_route(active).lower()==selected),**extra)
         return defs
 
     def apply(self,gri,tracker,*,inherited_mode=False):
         self.stage='baseline'
+        if self.complete:
+            self.accepted=self.verified=False
+            if (len(tracker.MissionList)!=287 or iw_get(tracker,'ActiveMission',False) is not None
+                    or iw_get(tracker,'bDataValidated') is not False):
+                self.log(skipped='nonempty')
+                return
         self.describe(tracker)
         definitions=self.snapshot(gri,tracker)
         if (int(gri.GetCurrPlaythrough())!=(self.seed['mode'] if inherited_mode else 0)
@@ -100,12 +171,16 @@ class WorldSeed:
             return
         if any(d is None for d in definitions):return
         self.stage='prepare'
+        if self.complete and not self.subset_schema(tracker):
+            self.log(skipped='subset_schema')
+            return
         statuses=[]
         selected=None
         for i,(mission,row) in enumerate(zip(definitions,self.seed['missions'])):
             self.index=i
             if str(mission.Class.Name)!='MissionDefinition':raise ValueError('Unexpected class')
-            if len(mission.ObjectiveDefs)!=len(row['progress']) or row['index']>=len(mission.ObjectiveSetDefs):
+            if (len(mission.ObjectiveDefs)!=len(row['progress']) or not -1<=row['index']<len(mission.ObjectiveSetDefs)
+                    or self.complete and row['index']>=0 and mission.ObjectiveSetDefs[row['index']] is None):
                 self.log(inconsistent=i,defs=len(mission.ObjectiveDefs),sets=len(mission.ObjectiveSetDefs))
                 return
             entry=self.structure()
@@ -114,11 +189,16 @@ class WorldSeed:
             entry.GameStage=row['stage']
             entry.ObjectivesProgress=row['progress']
             if row['index']>=0:entry.ActiveObjectiveSet=mission.ObjectiveSetDefs[row['index']]
+            if self.complete and row['subsets']:
+                try:entry.SubObjectiveSets=self.subsets(mission,row)
+                except Exception as exc:
+                    self.log(inconsistent=i,subset_error=type(exc).__name__)
+                    return
             entry.bNeedsRewards=False
             entry.bHeardKickoff=row['heard']
             statuses.append(entry)
             if row['name']==self.seed['active']:selected=mission
-        if not statuses or selected is None:return
+        if not statuses or (selected is None and not self.complete):return
         self.stage='mode'
         self.log(request=self.seed['mode'],reference_level=self.seed['level'])
         if not inherited_mode:gri.SetCurrentPlaythrough(None,self.seed['mode'])
@@ -130,7 +210,7 @@ class WorldSeed:
         ok=tracker.InitializeWorldMissionState(statuses,[],None)
         self.accepted=bool(ok)
         self.log(accepted=bool(ok))
-        if ok and int(tracker.GetMissionStatus(selected))==1 and tracker.GetActiveMission()!=selected:
+        if ok and selected is not None and int(tracker.GetMissionStatus(selected))==1 and tracker.GetActiveMission()!=selected:
             self.stage='tracked'
             self.log(request=True)
             tracker.SetActiveMission(selected,True,None)

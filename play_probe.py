@@ -30,6 +30,21 @@ def gp_dist(a,b):
     return gp_gap(gp_xyz(a),gp_xyz(b))
 
 
+def gp_stations(world,pc):
+    """Only sample the station counts seen by the server, never issue a travel request."""
+    data=dict(using=iw_scalar(iw_get(pc,'bUsingFastTravelStation')),
+              restricted=iw_scalar(iw_get(pc,'bTeleporterRestricted')),
+              attempted=iw_scalar(iw_get(world.GRI,'bAnyPlayerAttemptedFastTravel')))
+    try:
+        names={str(n).casefold() for n in world.GRI.FastTravelLocations}
+        data.update(entries=len(names),sanctuary='sanctuary' in names,interlude='interlude' in names,
+                    bits=sum(int(x).bit_count() for x in world.GRI.FastTravelLocationsBitfield))
+    except Exception:pass
+    try:data['personal_count']=len(pc.ActivatedTeleportersList)
+    except Exception:pass
+    return data
+
+
 def gp_guest(world,engine):
     if (not iw_interlude(world)
             or str(world.Game.Class.Name)!='WillowCoopGameInfo'
@@ -244,12 +259,13 @@ class PlayProbe:
                 pass
         return read_event
 
-    def register(self):
+    def register(self,*,complete=False):
         self.registered=True
         api=self.watch.sdk.hooks
         paths=[]
         for cls,methods in self.routes.items():
             for method in methods:
+                if complete and method in ('ServerSetActiveMission','SetActiveMission'):continue
                 try:
                     kind=(api.Type.POST_UNCONDITIONAL if self.origin is not None
                           and method in ('GetPhysicalFireStartLoc','FiringModeDefinitionFire') else api.Type.POST)
@@ -270,6 +286,11 @@ class PlayProbe:
 
     def journal(self,world,pc,seed):
         tracker=world.GRI.MissionTracker
+        if seed.seed.get('complete') is True:
+            return dict(completed_campaign=True,selected=tracker.GetActiveMission() is not None,
+                        selected_field=tracker.ActiveMission is not None,
+                        **({'stations':gp_stations(world,pc)} if pc is not None else {}),
+                        data_valid=iw_scalar(iw_get(tracker,'bDataValidated')))
         selected=seed.seed['active'].lower()
         reference=next(x for x in seed.seed['missions'] if x['name'].lower()==selected)
         mission=next((m for m in seed.locate(tracker) if iw_route(m).lower()==selected),None)
@@ -297,7 +318,7 @@ class PlayProbe:
 
     def poll(self,world,engine,seed):
         if self.ended:return
-        if not self.registered:self.register()
+        if not self.registered:self.register(complete=seed.seed.get('complete') is True)
         if self.origin is not None and not self.origin.ready:self.origin.confirm()
         if not seed.verified or seed.recheck is not None:return
         pc=gp_guest(world,engine)

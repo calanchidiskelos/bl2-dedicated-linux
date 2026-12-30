@@ -9,7 +9,7 @@ import time
 import unittest
 
 import lab
-from play_probe import PlayProbe, gp_timer, gp_dist, gp_guest
+from play_probe import PlayProbe, gp_timer, gp_dist, gp_guest, gp_stations
 
 
 class GameplayTests(unittest.TestCase):
@@ -39,6 +39,17 @@ class GameplayTests(unittest.TestCase):
     def test_quick_timer_once_only(self):
         for _ in range(3):self.probe.poll(self.world,self.engine,self.seed)
         self.timer.assert_called_once_with(5)
+
+    def test_guest_station_telemetry_only_returns_counts_and_flags(self):
+        self.pc.ActivatedTeleportersList=['private']
+        self.pc.bUsingFastTravelStation=True
+        self.gri.FastTravelLocations=['Sanctuary','Interlude','DLC_PLACE']
+        self.gri.FastTravelLocationsBitfield=[3,8]
+        self.pc.ServerTeleportPlayerToStation=Mock()
+        observed=gp_stations(self.world,self.pc)
+        self.assertEqual(observed,dict(entries=3,sanctuary=True,interlude=True,bits=3,using=True,
+                                      restricted=None,personal_count=1,attempted=None))
+        self.pc.ServerTeleportPlayerToStation.assert_not_called()
 
     def test_no_shortcut_before_genuine_reply(self):
         for omit in self.events:

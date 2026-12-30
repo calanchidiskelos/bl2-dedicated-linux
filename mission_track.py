@@ -24,7 +24,13 @@ class MissionTrack:
         self.last=0
         self.bound=False
         self.ids={r['name'].lower():i for i,r in enumerate(seed.seed['missions'])}
-        self.saved=self.ids[seed.seed['active'].lower()]
+        self.complete=seed.seed.get('complete') is True
+        if self.complete:
+            if (seed.seed['active'] is not None or len(self.ids)!=287 or len(seed.seed['missions'])!=287
+                    or any(row['status']!=4 for row in seed.seed['missions'])):
+                raise ValueError('Inconsistent completed journal')
+            self.saved=None
+        else:self.saved=self.ids[seed.seed['active'].lower()]
 
     def log(self,**row):
         if self.lines>=180:return
@@ -77,6 +83,11 @@ class MissionTrack:
     def observe(self,tracker,phase):
         """Only report counters and set indices for missions in progress in this save."""
         state=self.read(tracker)
+        if self.complete:
+            if state!=self.previous or phase!='poll':
+                self.log(phase=phase,complete=True,state=state,missions=[],changes=[])
+                self.previous=state
+            return
         missions=[]
         for item in tracker.MissionList:
             m=item.MissionDef
@@ -107,6 +118,7 @@ class MissionTrack:
                 and matches[0].ActiveObjectiveSet in list(mission.ObjectiveSetDefs))
 
     def bind(self):
+        if self.complete:return False
         obj=self.sdk.find_class('WillowGame.WillowPlayerController').ClassDefaultObject
         fn=iw_func(obj,'ServerSetActiveMission')
         path='WillowGame.WillowPlayerController:ServerSetActiveMission'
@@ -118,7 +130,7 @@ class MissionTrack:
         return api.has_hook(path,api.Type.POST,identity) is True
 
     def player(self,world,engine):
-        if (self.ended or not self.ready or not self.bound or not jf_matches(world,4)
+        if (self.ended or not self.ready or (not self.complete and not self.bound) or not jf_matches(world,4)
                 or not self.watch.guest_counts.get('ApplyInventorySaveGameData')
                 or not self.watch.guest_counts.get('ClientValidateMissionData')
                 or int(world.GRI.GetCurrPlaythrough())!=2):return
@@ -142,6 +154,7 @@ class MissionTrack:
         return 'initial_only'
 
     def select(self,pc,mission,reason):
+        if self.complete:return
         tracker=pc.WorldInfo.GRI.MissionTracker
         idx=self.index(mission)
         before=self.read(tracker)
@@ -158,7 +171,7 @@ class MissionTrack:
 
     def request(self,pc,args,_ret,_fn):
         # Observe the real request *after* normal game processing. Never replay it.
-        if self.ended or not self.ready or self.requests>=40:return
+        if self.complete or self.ended or not self.ready or self.requests>=40:return
         try:
             engine=self.sdk.find_object('WillowGame.WillowGameEngine','Transient.WillowGameEngine_0')
             if self.player(pc.WorldInfo,engine)!=pc:return
@@ -171,6 +184,26 @@ class MissionTrack:
             self.observe(world.GRI.MissionTracker,'before_logout')
         self.ended=True
 
+    def completed_check(self,world,tracker):
+        """Check twice in the empty world without selecting a repeatable mission."""
+        if self.attempted and world.TimeSeconds<self.recheck:return
+        state=self.read(tracker)
+        ok=(state==dict(field=None,getter=None) and tracker.bDataValidated is True
+            and len(tracker.MissionList)==len(self.ids) and not self.bound)
+        if ok:
+            completed={self.index(row.MissionDef) for row in tracker.MissionList
+                       if row.MissionDef is not None and int(tracker.GetMissionStatus(row.MissionDef))==4}
+            ok=completed==set(self.ids.values())
+        if not self.attempted:
+            self.attempted=True
+            self.log(before=state,saved=None,complete=True)
+            if not ok:return self.fail(ValueError('Invalid completed journal'))
+            self.recheck=world.TimeSeconds+4
+            return
+        self.ready=ok
+        self.ended=not ok
+        self.log(retained=state,ready=ok,bound=self.bound,complete=True)
+
     def poll(self,world,engine,flow):
         if self.ended or not flow.done:return
         if self.ready:
@@ -181,12 +214,13 @@ class MissionTrack:
             tracker=world.GRI.MissionTracker
             if not self.entered:
                 self.entered=True
-                if not self.requests:self.select(pc,self.seed.locate(tracker)[self.saved],'entry')
+                if not self.complete and not self.requests:self.select(pc,self.seed.locate(tracker)[self.saved],'entry')
                 self.observe(tracker,'entry')
             else:self.observe(tracker,'poll')
             return
         if not jf_matches(world,2) or not jf_empty(world,engine,self.seed,self.sdk):return
         tracker=world.GRI.MissionTracker
+        if self.complete:return self.completed_check(world,tracker)
         if not self.attempted:
             self.attempted=True
             self.inspect(tracker)

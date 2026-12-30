@@ -1,5 +1,28 @@
 # BL2 Dedicated Linux
 
+## Campagna completata e stazioni su The Dust
+
+Il profilo sperimentale `--completed-world` usa il diario di Cacciatore definitivo a livello OP0. Il salvataggio rimane fuori dal prefisso del gioco. Il lettore verifica l'integrità del file, estrae le missioni e le stazioni e lascia fuori inventario, dati personali e ricompense. I dati estratti e i registri restano nella directory di prova privata. Per riprodurre questo esperimento usare un proprio riferimento compatibile. L'archivio dei sorgenti non contiene il salvataggio.
+
+Il riferimento per questo test ha 287 missioni completate, nessuna in corso e 73 stazioni visitate, fra cui Sanctuary e Interlude. L'ultima stazione salvata è Sanctuary. La prova avvia intenzionalmente `Interlude_P` (The Dust) per confrontare lo stesso garage delle sessioni precedenti. Il lettore è specifico per questo formato e controlla i pacchetti DLC osservati. Conservare separatamente il salvataggio di origine.
+
+Nel laboratorio già configurato, impostare `LAB` sulla radice privata e `SAVE` sul percorso assoluto del riferimento. La prova a server vuoto si esegue con
+
+```bash
+python3 -B -I lab.py "$LAB" steam-travel --map Interlude_P \
+  --refresh-before-travel --init-compatibility --world-seed --join-flow selection \
+  --mission-track --early-journal --dlc-trace --discover --broadcast \
+  --reference-save "$SAVE" --private-audio --compare-init --via-loader --completed-world
+```
+
+Il gioco verifica il diario anche nel mondo finale. La verifica richiede gli stati delle missioni, i progressi, le serie di obiettivi e i sotto-obiettivi, la convalida del gestore e l'assenza di una missione selezionata. Il laboratorio legge due volte sia l'elenco delle stazioni sia il numero di bit attivi. Nel catalogo osservato due definizioni hanno nome breve `Cliffs`. Per quella collisione si sceglie la definizione di base. La sonda rifiuta ulteriori ambiguità. Le stazioni con `bSendOnly` ammettono solo partenze. Una lista lato server richiede ancora una verifica sul client.
+
+Per una prova privata con un solo ospite, usare un personaggio di test separato di livello 51 con backup verificato. Aggiungere insieme `--campaign-guest --play-probe --shot-origin --instant-bullets`. Prima del collegamento attendere `completed_world`, `campaign_ready` e `link=ready`. Non accettare salti di missione o sostituzioni di altri personaggi. Confrontare i file dei personaggi sul PC prima e dopo l'uscita. Il canale SSH resta riservato al laboratorio.
+
+Nel collaudo senza ospiti, dopo il caricamento delle sei parti di The Dust il gioco ha conservato i 287 stati, i livelli, i contatori e le serie di obiettivi e sotto-obiettivi. Il metodo del gioco ha registrato 73 nomi e 73 bit attivi. Dieci definizioni erano riservate alla partenza. Le due serrande del garage erano ferme nella posizione iniziale.
+
+Le varianti diagnostiche `--first-layer` e `--defer-scenes` sono riservate al server vuoto e si escludono a vicenda. La prima ha tentato il ripristino appena attivo il livello audio. La seconda ha rinviato l'attivazione di Combat e Dynamic sino al caricamento di tutti i livelli richiesti, ripristinando poi entrambe le richieste di visibilità. In entrambi i casi il gestore ha restituito `false` prima delle registrazioni delle missioni. Entrambe le prove si sono fermate prima dell'ingresso.
+
 ## Esperimento con Loader sul dedicato
 
 Con `--via-loader` il server passa da `MenuMap` a `Loader`, ripristina il diario e chiede al gioco un secondo `ServerTravel` verso `Interlude_P`. Il mondo finale è distinto da `Loader`. Nella LAN normale, invece, il gioco conserva `Loader` e vi carica il livello persistente. Il test permette di separare l'ordine del ripristino dalla presenza di un giocatore locale.

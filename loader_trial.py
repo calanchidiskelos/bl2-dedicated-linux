@@ -3,7 +3,7 @@ import json
 import time
 
 if 'iw_start_pair' not in globals():
-    from init_watch import iw_start_pair,iw_get,iw_scalar,iw_length,iw_call,iw_func,iw_route
+    from init_watch import iw_start_pair,iw_get,iw_scalar,iw_length,iw_call,iw_func,iw_route,iw_names,iw_params
     from compare_init import ci_package
 
 
@@ -11,7 +11,8 @@ def lt_empty(world,engine,seed,package):
     if (ci_package(world)!=package or world.NetMode!=1 or len(engine.GamePlayers)
             or world.Game.NumPlayers!=0 or world.Game.MaxPlayers!=1
             or str(world.Game.Class.Name)!='WillowCoopGameInfo'
-            or seed.target!='interlude_p' or seed.seed['mode']!=2 or len(seed.seed['missions'])!=16
+            or seed.target!='interlude_p' or seed.seed['mode']!=2
+            or len(seed.seed['missions'])!=(287 if seed.seed.get('complete') is True else 16)
             or world.GRI is None or world.Game.GameReplicationInfo!=world.GRI
             or world.GRI.OverpowerLevelModifier!=0 or len(world.GRI.PRIArray)):
         return False
@@ -25,10 +26,11 @@ def lt_empty(world,engine,seed,package):
                for cls in ('WillowGame.WillowPlayerController','WillowGame.WillowPlayerPawn'))
 
 
-def lt_stations(gri,names,emit,apply,sdk):
+def lt_stations(gri,names,emit,apply,sdk,complete=False):
     """Local empty trial only. Never clear a list or travel to the station."""
     wanted={x.casefold() for x in names}
     if not 1<=len(wanted)==len(names)<=128 or 'interlude' not in wanted:return False
+    if complete and (len(names)!=73 or 'sanctuary' not in wanted):return False
     fn=iw_func(gri,'AddFastTravelLocation')
     args=[(str(p.Name),str(p.Class.Name)) for p in fn._properties() if int(p.PropertyFlags)&128]
     def read():
@@ -73,19 +75,34 @@ def lt_stations(gri,names,emit,apply,sdk):
             emit(ambiguous=len(options),sources=[(iw_route(o).rsplit('.',1)[0][:80],
                 iw_scalar(iw_get(o,'bSendOnly'))) for o in options[:6]])
             # Only the observed base + Sage pair is disambiguated.
-            if len(base)==1 and len(options)==2 and any(
+            if (not complete or key=='cliffs') and len(base)==1 and len(options)==2 and any(
                     iw_route(o).casefold()=='gd_sage_fasttravel.'+key for o in options):
                 options=base
         if len(options)==1:
             route=iw_route(options[0]).casefold()
             if not base:
-                emit(unique_source=route.rsplit('.',1)[0][:80],station_key=key)
+                if not complete:emit(unique_source=route.rsplit('.',1)[0][:80],station_key=key)
                 # Only this exact package and name were verified on Interlude.
-                if key!='sanctuaryintro' or route!='gd_anemone_fasttravel.sanctuaryintro':continue
+                if complete:
+                    if not route.startswith('gd_') or not route.endswith('.'+key):continue
+                elif key!='sanctuaryintro' or route!='gd_anemone_fasttravel.sanctuaryintro':continue
             definitions[key]=options[0]
     emit(catalog=total,base_matches=base_matches,resolved_stations=len(definitions),missing=sum(not x for x in candidates.values()),
          send_only=sum(bool(iw_get(x,'bSendOnly')) for x in definitions.values()))
-    if set(definitions)!=wanted or base_matches<len(wanted)-1:return False
+    if complete:
+        if (total!=75 or base_matches!=32 or {k for k in candidates if len(candidates[k])>1}!={'cliffs'}
+                or sum(iw_get(v,'bSendOnly') is True for v in definitions.values())!=10):
+            return False
+        emit(packages=sorted({iw_route(obj).rsplit('.',1)[0] for obj in definitions.values()}),
+             absent=sorted(wanted-set(definitions)),collisions=sorted(k for k in candidates if len(candidates[k])>1))
+        for cls in ('WillowGameReplicationInfo','WillowGameInfo','WillowPlayerController','FastTravelStationDefinition'):
+            try:
+                obj=sdk.find_class('WillowGame.'+cls).ClassDefaultObject
+                emit(travel_api=cls,member={k:iw_params(iw_func(obj,k)) for k in iw_names(obj)
+                     if any(s in k.lower() for s in ('travel','teleporter','station','mapchange'))})
+            except Exception:pass
+        emit(outbound_only=sorted(k for k,v in definitions.items() if iw_get(v,'bSendOnly') is True))
+    if set(definitions)!=wanted or (not complete and base_matches<len(wanted)-1):return False
     known=set(found)
     for name in names:
         if name.casefold() in known:continue
@@ -96,12 +113,25 @@ def lt_stations(gri,names,emit,apply,sdk):
             emit(at=len(known),send_only=iw_scalar(iw_get(definitions[name.casefold()],'bSendOnly')))
             snapshot('mismatch')
             return False
+    if complete:
+        check=iw_func(gri,'IsStationInList')
+        props=[p for p in check._properties() if str(p.Name)=='TravelLocation']
+        if (iw_route(check)=='WillowGame.WillowGameReplicationInfo:IsStationInList'
+                and iw_params(check)==['TravelLocation','ReturnValue'] and len(props)==1
+                and str(props[0].Class.Name)=='ObjectProperty'
+                and iw_route(iw_get(props[0],'PropertyClass'))=='WillowGame.TravelStationDefinition'):
+            emit(registered=sum(gri.IsStationInList(obj) is True for obj in definitions.values()))
+        else:emit(lookup=[str(x.Class.Name) for x in props])
     return set(snapshot('after'))==wanted
 
 
 class LoaderTrial:
-    def __init__(self,path,seed,stations=None):
+    def __init__(self,path,seed,stations=None,*,first_layer=False,defer=False):
         self.stations=stations
+        self.complete=seed.seed.get('complete') is True
+        self.first_layer=first_layer
+        self.defer=defer
+        self.held=[]
         self.path=path
         self.seed=seed
         self.prev=None
@@ -121,7 +151,35 @@ class LoaderTrial:
     def stop(self,reason):
         self.failed=True
         self.seed.verified=False
+        if self.held:self.release()
         self.emit(error=reason)
+
+    def hold(self,world,requested):
+        names={'Interlude_'+x for x in ('Audio','Combat','Dynamic','Skybox','Light','FX')}
+        if (len(world.StreamingLevels)!=7 or len(requested)!=6
+                or {str(x.PackageName) for x in requested}!=names):
+            raise ValueError('Unexpected map')
+        targets=[x for x in requested if str(x.PackageName) in ('Interlude_Combat','Interlude_Dynamic')]
+        if any(x.bShouldBeLoaded is not True or x.bIsVisible is not False or
+                x.bIsRequestingUnloadAndRemoval is not False or x.LoadedLevel is not None
+                or x.bShouldBeVisible is not True for x in targets):
+            raise ValueError('Streaming already started')
+        self.since=time.monotonic()
+        for layer in targets:
+            self.held.append(layer)
+            layer.bShouldBeVisible=False
+        self.emit(deferred=len(self.held))
+
+    def release(self):
+        restored=0
+        for layer in self.held:
+            try:
+                layer.bShouldBeVisible=True
+                if layer.bShouldBeVisible is True:restored+=1
+            except Exception:pass
+        self.held=[]
+        self.emit(released=restored)
+        if restored!=2:raise ValueError('Failed to restore layer requests')
 
     def poll(self,world,engine,event):
         if self.failed or self.busy or self.phase=='retained':return
@@ -156,6 +214,7 @@ class LoaderTrial:
                     or not lt_empty(world,engine,seed,package)):return
             if (int(world.GRI.GetCurrPlaythrough())!=0 or tracker.GetActiveMission() is not None
                     or any(x is None for x in seed.locate(tracker))):
+                self.emit(unresolved=sum(x is None for x in seed.locate(tracker)))
                 return self.stop('journal_source')
             self.phase='journal'
             self.emit(ready=True,validated_before=iw_scalar(tracker.bDataValidated))
@@ -187,10 +246,32 @@ class LoaderTrial:
             layers=(len(requested),loaded,visible)
             if layers!=getattr(self,'layers',None):
                 self.layers=layers
-                self.emit(layers=layers,event=event)
-            if loaded!=6 or len(requested)!=6 or visible!=loaded:return
+                self.emit(layers=layers,event=event,visible=[str(iw_get(x,'PackageName',''))[:60] for x in requested if iw_get(x,'bIsVisible') is True])
+            if self.defer and not seed.attempted:
+                if not self.held:
+                    if len(requested)!=6:return
+                    if not lt_empty(world,engine,seed,package):return
+                    self.hold(world,requested)
+                    return
+                if (len(requested)!=4 or time.monotonic()-self.since>20 or
+                        any(x.bShouldBeLoaded is not True or x.bIsVisible is not False or
+                            x.bIsRequestingUnloadAndRemoval is not False or x.bShouldBeVisible is not False
+                            for x in self.held)):
+                    return self.stop('activation_order')
+                if loaded!=4 or visible!=4 or any(x.LoadedLevel is None for x in self.held):return
+                self.emit(loaded_deferred=2)
+            elif len(requested)!=6:return
+            elif self.first_layer and not seed.attempted:
+                if (loaded,visible)!=(1,1):
+                    if visible>1:return self.stop('missed_first')
+                    return
+            elif loaded!=6 or visible!=loaded:return
             if not lt_empty(world,engine,seed,package):return
-            if seed.attempted:return self.stop('repeat')
+            if seed.attempted:
+                if not (self.first_layer or self.defer) or not seed.verified or not tracker.bDataValidated:return self.stop('repeat')
+                seed.stage='layers_loaded'
+                seed.snapshot(world.GRI,tracker)
+                return self.finish_map(world,engine,event,tracker)
             seed.attempted=True
             inherited=bool(tracker.bDataValidated)
             mode=int(world.GRI.GetCurrPlaythrough())
@@ -207,14 +288,13 @@ class LoaderTrial:
                 else:seed.apply(world.GRI,tracker)
             if not (seed.verified and seed.accepted and tracker.bDataValidated):
                 return self.stop('target_journal')
-            if self.stations is not None:
-                if (not lt_empty(world,engine,seed,package)
-                        or not lt_stations(world.GRI,self.stations,self.emit,True,seed.sdk)):
-                    return self.stop('station_check')
-            self.phase='mapped'
-            self.emit(confirmed=True,streaming=len(world.StreamingLevels),event=event)
-            self.timer=world.TimeSeconds+9
-            return
+            if self.defer:
+                self.release()
+                return
+            if self.first_layer:
+                self.emit(first_layer=True)
+                return
+            return self.finish_map(world,engine,event,tracker)
         if self.phase=='mapped':
             if not event.endswith(':Timer'):return
             if not lt_empty(world,engine,seed,package) or not tracker.bDataValidated:return self.stop('lost_map')
@@ -223,7 +303,19 @@ class LoaderTrial:
             seed.snapshot(world.GRI,tracker)
             seed.world_levels(world)
             if not seed.verified:return self.stop('changed_journal')
-            if self.stations is not None and not lt_stations(world.GRI,self.stations,self.emit,False,seed.sdk):
+            if self.stations is not None and not lt_stations(world.GRI,self.stations,self.emit,False,seed.sdk,self.complete):
                 return self.stop('lost_stations')
             self.phase='retained'
             self.emit(verified=True,players=world.Game.NumPlayers,local=len(engine.GamePlayers))
+
+    def finish_map(self,world,engine,event,tracker):
+        seed=self.seed
+        if not (seed.verified and seed.accepted and tracker.bDataValidated):
+            return self.stop('changed_on_load')
+        if self.stations is not None:
+            if (not lt_empty(world,engine,seed,'interlude_p')
+                    or not lt_stations(world.GRI,self.stations,self.emit,True,seed.sdk,self.complete)):
+                return self.stop('station_check')
+        self.phase='mapped'
+        self.emit(confirmed=True,streaming=len(world.StreamingLevels),event=event)
+        self.timer=world.TimeSeconds+9

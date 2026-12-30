@@ -30,7 +30,13 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
         need((mode=='steam-travel' and env.get('BL2_INIT_COMPATIBILITY')=='1') or
              (normal and mode=='steam-menu' and env.get('BL2_MENU_VIEW')=='1'),'Isolated trace required')
         source=reference.absolute()
-        need(source.name=='Save0001.sav' and source.resolve()==source and source.is_file()
+        complete=env.get('BL2_COMPLETED_WORLD')=='1'
+        if complete:
+            need(env.get('BL2_VIA_LOADER')=='1' and env.get('BL2_JOIN_FLOW')=='selection'
+                 and env.get('BL2_WORLD_SEED')=='1' and not normal and not env.get('BL2_RESUME_TRIAL'),
+                 'Only project a completed reference into the dedicated test')
+        need((source.name=='Save0001.sav' if not complete else bool(re.fullmatch('Save[0-9A-Fa-f]{4}[.]sav',source.name)))
+             and source.resolve()==source and source.is_file()
              and 24<source.stat().st_size<=262168,'Invalid reference')
         data=source.read_bytes()
         need(hashlib.sha1(data[20:]).digest()==data[:20],'Damaged save')
@@ -38,11 +44,17 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
             from read_wsg import decode_wsg
             from campaign import campaign, world_seed
             decoded=decode_wsg(data)
-            projection=world_seed(decoded)
+            if complete:
+                from campaign import completed_seed, visited_stations
+                projection=completed_seed(decoded)
+                station_names=visited_stations(decoded)
+                need(len(station_names)==73 and {'Interlude','Sanctuary'}<=set(station_names)
+                     and campaign(decoded)['station']=='Sanctuary','Unexpected completed station list')
+            else:projection=world_seed(decoded)
             if env.get('BL2_RESUME_TRIAL'):
                 from journal_resume import restore_journals
                 projection=restore_journals(here,env.pop('BL2_RESUME_TRIAL').split(','),projection)
-            if env.get('BL2_LAB_LEVEL')=='Interlude_P':
+            if env.get('BL2_LAB_LEVEL')=='Interlude_P' and not complete:
                 need(campaign(decoded)['station']=='Interlude','Save does not point at Interlude')
         if env.get('BL2_CAMPAIGN_GUEST')=='1' or env.get('BL2_JOIN_FLOW'):
             need(env.get('BL2_WORLD_SEED')=='1','Missing campaign')
@@ -182,13 +194,15 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
                 source=source.replace('WORLD_COMPARE = None',code+
                     "\nWORLD_COMPARE = InitCompare(DEST.with_name('compare.jsonl'), INIT_WATCH)")
             if env.get('BL2_VIA_LOADER')=='1':
-                stations=None
+                stations=station_names if complete else None
+                first=env.get('BL2_FIRST_LAYER')=='1'
+                defer=env.get('BL2_DEFER_SCENES')=='1'
                 if env.get('BL2_STATION_CHECK')=='1':
                     from campaign import visited_stations
                     need(not env.get('BL2_CAMPAIGN_GUEST') and not normal,'Empty station check only')
                     stations=visited_stations(decoded)
                 source=source.replace('LOADER_TRIAL = None',(here/'loader_trial.py').read_text()+
-                    f"\nLOADER_TRIAL = LoaderTrial(DEST.with_name('loader.jsonl'), WORLD_SEED, {stations!r})")
+                    f"\nLOADER_TRIAL = LoaderTrial(DEST.with_name('loader.jsonl'), WORLD_SEED, {stations!r}, first_layer={first!r}, defer={defer!r})")
             sensor=runtime/'travel.py'
             if mode=='steam-travel':
                 source=source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL']))
