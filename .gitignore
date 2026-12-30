@@ -12,7 +12,10 @@
 !/evidence.py
 !/test_evidence.py
 !/test_sensor.py
+!/discovery.py
+!/test_discovery.py
 !/test_lan_peer.py
 !/lan_peer.py
 !/peer_stdio.py
 !/BL2-Client.ps1
+!/BL2-LAN.ps1

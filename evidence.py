@@ -6,10 +6,26 @@ WORLD = re.compile(r'^(?:\[\s*\d+(?:\.\d+)?\]\s*)?Log:\s+Bringing World '
                    r'([a-z0-9_]+)\.TheWorld up for play\b', re.I | re.M)
 
 
+def lan_ready(rows, beacon_seconds):
+    """Require a fresh sample after the asynchronous request and a live UDP socket."""
+    if not rows or not math.isfinite(beacon_seconds) or beacon_seconds < 3:
+        return False
+    last = rows[-1]
+    required = dict(bIsLanMatch=1,bIsDedicated=1,bShouldAdvertise=1,bAllowJoinInProgress=1,
+                    NumPublicConnections=1, NumPrivateConnections=0, NumOpenPublicConnections=1)
+    return (isinstance(last, dict) and last.get('status')=='active'
+            and last.get('lan_state')==1 and last.get('lan_port')==14001
+            and last.get('settings_type')=='WillowOnlineGameSettings'
+            and isinstance(last.get('flags'),dict)
+            and all(last['flags'].get(k)==v for k,v in required.items()))
+
+
 def exit_status(result, guest_required):
     """Keep the original BL2/Steam lifecycle separate from the test result."""
     if not result['dedicated']:
         return 3
+    if result.get('lan_ready') is False:
+        return 6
     if guest_required and not result['one_peer']:
         return 5
     return 0

@@ -55,7 +55,26 @@ Il gioco è montato in sola lettura. Ogni avvio con Steam usa un nuovo prefisso 
 2. Servono almeno dieci secondi consecutivi con BL2 e UDP 7777, tempo di gioco crescente, `WillowCoopGameInfo`, `NetMode=1`, zero giocatori locali e limite di un ospite. Occorre osservare il server vuoto.
 3. Il primo ingresso richiede anche `PostLogin` con un giocatore dopo lo stato vuoto. Il client originale deve confermare movimento e spari. I contatori di pacchetti da soli non verificano l’ingresso.
 
-## Prova controllata
+## Ricerca dal menu dopo l'avvio di SHiFT
+
+Per la verifica locale usare
+
+```bash
+python3 -B -I lab.py ../phase2b steam-travel --map Glacial_P --discover
+```
+
+In una prova la mappa dedicata era attiva, ma `GetGameSettings` non trovava una sessione. L'opzione `--discover` verifica il mondo e l'assenza di giocatori, attende 12 secondi di gioco e richiede una sola volta una sessione LAN con `CreateOnlineGame` se la sessione manca. Lascia intatte quelle già presenti. Nel laboratorio il motore ha poi restituito `WillowOnlineGameSettings` con annuncio abilitato, un posto pubblico libero, zero privati e `LanBeaconState=1`. UDP 14001 è rimasta osservabile per 41,2 secondi prima dell'arresto programmato. Questo conferma la preparazione locale dell'annuncio. La visibilità nel menu e il primo ingresso si verificano separatamente.
+
+Per un solo PC autorizzato aggiungere `--guest` al comando precedente. Il laboratorio abilita il canale dopo la verifica della mappa, della sessione attiva e della presenza continua della porta di ricerca per almeno tre secondi. Il campo `lan_ready` indica che la verifica iniziale è riuscita. Il codice di uscita 6 segnala che manca questa conferma. La conferma di ingresso richiede comunque `one_peer`.
+
+1. Preparare `BL2-LAN.ps1` sostituendo `__BL2_HELPER__` con il percorso assoluto di `peer_stdio.py` sulla VPS, come per il client diretto. Usare un percorso affidabile, senza spazi o caratteri speciali.
+2. Sul PC Windows avviare BL2 dal pulsante Gioca di Steam. Attendere l'inizializzazione di SHiFT e restare nel menu. Non passare indirizzi o opzioni al gioco.
+3. Quando il server è pronto usare in Windows PowerShell `& .\BL2-LAN.ps1 -Login utente@host`. Lo script richiede un solo processo BL2 già avviato, l'host SSH già verificato e la porta locale di gioco libera. Non servono modifiche al firewall. Annullare eventuali richieste di apertura.
+4. Dopo «Canale pronto» selezionare LAN in Opzioni di rete e avviare Trova partite. Lo script ascolta temporaneamente su tutte le interfacce IPv4 alla porta UDP 14001. Accetta solo il primo broadcast locale con porta sorgente attribuita a BL2, chiude l'ascolto e restituisce l'eventuale risposta sul loopback. Il gioco usa un canale separato su `127.0.0.1:7777`. Ctrl+C termina il collegamento.
+
+La modalità LAN usa `BL2LAN01`. Il bit alto dell'intestazione di due byte distingue la ricerca dal gioco. I datagrammi originali transitano invariati verso due sole destinazioni fisse nel loopback del laboratorio. I contatori `to_search` e `from_search` misurano il primo tratto, `to_game` e `from_game` misurano il secondo. Non si ricostruiscono annunci né si salvano pacchetti. La riconsegna del broadcast locale, la risposta del motore e la selezione della partita vanno verificate sul sistema reale. Il tunnel è temporaneo e non misura le prestazioni di una LAN diretta.
+
+## Prova storica con indirizzo all'avvio
 
 Avviare prima il controllo locale con `python3 -B -I lab.py ../phase2b steam-travel --map Glacial_P`. Soltanto per una sessione autorizzata con un ospite aggiungere `--guest`. In questa modalità, una volta verificato lo stato del mondo, il processo apre un socket Unix nella cartella privata `peer-runtime`. La prova termina alla chiusura del canale o alla scadenza.
 
@@ -82,3 +101,5 @@ Il repository contiene soltanto sorgenti del laboratorio, documentazione e test.
 ### Riferimenti
 
 La [documentazione sui parametri di UE3](https://docs.unrealengine.com/udk/Three/CommandLineArguments.html) e la [panoramica di rete di UE3](https://docs.unrealengine.com/udk/Three/NetworkingOverview.html) descrivono il motore. Il supporto effettivo nella versione commerciale di BL2 richiede conferma sperimentale. La [FAQ di Aspyr](https://support.aspyr.com/hc/en-us/articles/360020727692-Borderlands-2-Linux-FAQ) illustra i limiti di compatibilità tra edizioni native.
+
+Per l'esperimento LAN si vedano [OnlineGameInterfaceImpl di UDK](https://wiki.beyondunreal.com/UE3%3AOnlineGameInterfaceImpl_%28UDK%29) per la creazione asincrona e [Winsock](https://learn.microsoft.com/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse) per i limiti della condivisione di una porta.

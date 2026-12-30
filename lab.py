@@ -17,11 +17,13 @@ def main():
     cli.add_argument('mode', choices=declarations())
     cli.add_argument('--guest',action='store_true',help='Allow one private, timed SSH client only after a dedicated map is confirmed')
     cli.add_argument('--lan-ip',action='store_true',help='Trial using the shipping IP driver in the private LAN only')
+    cli.add_argument('--discover',action='store_true',help='Observe session and request an isolated one-slot LAN announcement')
     cli.add_argument('--map', dest='target', choices=['Interlude_P','Glacial_P','SouthernShelf_P','Sanctuary_P'], default='Interlude_P')
     opt = cli.parse_args()
     steam = opt.mode.startswith('steam-')
     need(not opt.guest or opt.mode=='steam-travel','A private guest requires steam-travel')
     need(not opt.lan_ip or opt.mode=='steam-travel','LAN IP requires steam-travel')
+    need(not opt.discover or opt.mode=='steam-travel','LAN discovery requires steam-travel')
     base = opt.installation.resolve(strict=True)
     apps = base/'home/.steam/debian-installation/steamapps'
     game = apps/'common/Borderlands 2'
@@ -81,6 +83,7 @@ def main():
     if steam:
         from platform_lab import with_steam
         env['BL2_LAB_LEVEL']=opt.target
+        if opt.discover:env['BL2_DISCOVERY']='1'
         with_steam(base,apps,HERE,cmd,env,bind,need,opt.mode,opt.lan_ip)
         if opt.guest:
             peer=HERE/'peer-runtime'

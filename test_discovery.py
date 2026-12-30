@@ -1,0 +1,203 @@
+"""Offline tests of the single-session LAN probe. No game or network needed."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as Obj
+import unittest
+from unittest.mock import Mock, call
+
+from discovery import LanSession
+
+
+EXPECTED = dict(bIsLanMatch=True, bIsDedicated=True, bShouldAdvertise=True,
+                bAllowJoinInProgress=True, NumPublicConnections=1, NumPrivateConnections=0)
+
+
+def settings(**overrides):
+    fields = dict(Name="Match_1", Class=Obj(Name="WillowOnlineGameSettings"))
+    fields.update(overrides)
+    return Obj(**fields)
+
+
+class LanSessionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.log = Path(tmp.name) / "probe.jsonl"
+        self.interface = Obj(Class=Obj(Name="TestInterface"), LanAnnouncePort=14001,
+                             LanBeaconState=0, GetGameState=Mock(return_value=0),
+                             GetGameSettings=Mock(return_value=None),
+                             CreateOnlineGame=Mock(return_value=True))
+        self.default = Obj(SessionName="Game")
+        self.game = Obj(NumPlayers=0, MaxPlayers=1, GameInterface=self.interface,
+                        OnlineSub=Obj(Class=Obj(Name="TestSubsystem"), GameInterface=self.interface),
+                        PlayerReplicationInfoClass=Obj(ClassDefaultObject=self.default))
+        self.world = Obj(_path_name=lambda: "Interlude_P.TheWorld", TimeSeconds=12.,
+                         NetMode=1, Game=self.game, PreparingLevelNames=[], StreamingLevels=[object()])
+        self.engine = Obj(GamePlayers=[])
+        self.fresh = settings()
+        self.sdk = Obj(find_class=Mock(return_value=object()),
+                       construct_object=Mock(return_value=self.fresh))
+        self.probe = LanSession(self.sdk, "interlude_p", self.log)
+
+    def observe(self, at):
+        self.world.TimeSeconds = at
+        self.probe.observe(self.world, self.engine)
+
+    def records(self):
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def assert_idle(self):
+        self.sdk.find_class.assert_not_called()
+        self.sdk.construct_object.assert_not_called()
+        self.interface.CreateOnlineGame.assert_not_called()
+        self.assertFalse(self.probe.attempted)
+        self.assertIsNone(self.probe.requested)
+
+    def test_only_empty_dedicated_target_world_after_loading(self):
+        for owner, attr, value in (
+                (self.world, "_path_name", lambda: "Interlude_P_Other.TheWorld"),
+                (self.world, "_path_name", lambda: "MenuMap.TheWorld"),
+                (self.world, "NetMode", 0), (self.world, "NetMode", 2),
+                (self.world, "NetMode", 3), (self.engine, "GamePlayers", [object()]),
+                (self.game, "NumPlayers", 1), (self.game, "MaxPlayers", 0),
+                (self.game, "MaxPlayers", 2), (self.world, "PreparingLevelNames", ["Next"]),
+                (self.world, "StreamingLevels", [])):
+            with self.subTest(field=attr, value=value):
+                old = getattr(owner, attr)
+                try:
+                    setattr(owner, attr, value)
+                    self.observe(30.)
+                    self.assert_idle()
+                    self.interface.GetGameSettings.assert_not_called()
+                    self.assertFalse(self.log.exists())
+                finally:
+                    setattr(owner, attr, old)
+
+    def test_no_interface_is_not_proof_of_no_session(self):
+        self.game.GameInterface = self.game.OnlineSub = None
+        self.observe(30)
+        self.assert_idle()
+        self.assertEqual(self.records()[0]["status"], "unavailable")
+
+    def test_lookup_exception_does_not_authorise_creation(self):
+        self.interface.GetGameSettings.side_effect = RuntimeError("PRIVATE")
+        self.observe(12)
+        self.assert_idle()
+        self.assertEqual(self.records()[0]["status"], "RuntimeError")
+        self.assertNotIn("PRIVATE", self.log.read_text())
+        self.interface.GetGameSettings.side_effect = None
+        self.observe(15)
+        self.interface.CreateOnlineGame.assert_called_once()
+
+    def test_existing_session_is_only_observed_even_if_not_lan(self):
+        active = settings(bIsLanMatch=False, NumPublicConnections=4)
+        before = vars(active).copy()
+        self.interface.GetGameSettings.return_value = active
+        self.interface.GetGameState.side_effect = LookupError("PRIVATE")
+        self.observe(12)
+        self.observe(35)
+        self.assert_idle()
+        self.assertEqual(vars(active), before)
+        for row in self.records():
+            self.assertEqual(row["status"], "active")
+            self.assertEqual(row["flags"]["bIsLanMatch"], 0)
+            self.assertEqual(row["flags"]["NumPublicConnections"], 4)
+            self.assertIsNone(row["state"])
+
+    def test_warmup_and_poll_spacing_before_creation(self):
+        for t in (0, 1.99, 2, 4.99, 5, 11.99, 12, 14.98):
+            self.observe(t)
+        self.assert_idle()
+        self.assertEqual(len(self.records()), 3)
+        self.observe(15)
+        self.interface.CreateOnlineGame.assert_called_once()
+
+    def test_single_verified_settings_request_then_observe_real_result(self):
+        self.game.GameInterface = None  # fall back to the subsystem
+        self.default.SessionName = "GameSession"
+
+        def verify(player, session, obj):
+            self.assertEqual((player, session), (0, "GameSession"))
+            self.assertIs(obj, self.fresh)
+            self.assertIs(self.probe.requested, obj)
+            self.assertTrue(self.probe.attempted)
+            for key, value in EXPECTED.items():
+                self.assertEqual(getattr(obj, key), value)
+                self.assertIs(type(getattr(obj, key)), type(value))
+            self.observe(15)  # a reentrant notification must not issue another request
+            return True
+
+        self.interface.CreateOnlineGame.side_effect = verify
+        self.observe(12)
+        self.observe(18)
+        self.interface.GetGameSettings.return_value = self.fresh
+        self.observe(21)
+        self.sdk.find_class.assert_called_once_with("WillowGame.WillowOnlineGameSettings")
+        self.sdk.construct_object.assert_called_once_with(self.sdk.find_class.return_value,
+                                                          self.interface)
+        self.interface.CreateOnlineGame.assert_called_once()
+        self.assertEqual(self.interface.GetGameSettings.call_args_list, [call("GameSession")] * 4)
+        rows = self.records()
+        self.assertEqual([r["status"] for r in rows if "status" in r],
+                         ["absent", "absent", "absent", "active"])
+        self.assertEqual([r["action"] for r in rows if "action" in r], ["request", "returned"])
+
+    def test_unknown_session_key_falls_back_to_game_and_false_is_not_retried(self):
+        self.default.SessionName = "PRIVATE"
+        self.interface.CreateOnlineGame.return_value = False
+        self.observe(12)
+        self.observe(40)
+        self.interface.GetGameSettings.assert_called_with("Game")
+        self.interface.CreateOnlineGame.assert_called_once_with(0, "Game", self.fresh)
+        self.assertIn({"action": "returned", "accepted": False}, self.records())
+        self.assertNotIn("PRIVATE", self.log.read_text())
+
+    def assert_failure(self, stage, kind):
+        self.observe(12)
+        self.observe(40)
+        self.assertTrue(self.probe.attempted)
+        failures = [r for r in self.records() if r.get("action") == "failed"]
+        self.assertEqual(failures, [dict(action="failed", stage=stage, kind=kind)])
+        self.assertNotIn("PRIVATE", self.log.read_text())
+        if stage != "create":
+            self.interface.CreateOnlineGame.assert_not_called()
+            self.assertIsNone(self.probe.requested)
+
+    def test_default_object_is_never_modified(self):
+        self.fresh.Name = "Default__WillowOnlineGameSettings"
+        self.assert_failure("construct", "ValueError")
+        self.assertFalse(set(EXPECTED).intersection(vars(self.fresh)))
+
+    def test_wrong_class_is_never_modified(self):
+        self.fresh.Class.Name = "Other"
+        self.assert_failure("construct", "ValueError")
+        self.assertFalse(set(EXPECTED).intersection(vars(self.fresh)))
+
+    def test_constructor_exception(self):
+        self.sdk.construct_object.side_effect = RuntimeError("PRIVATE")
+        self.assert_failure("construct", "RuntimeError")
+        self.sdk.construct_object.assert_called_once()
+
+    def test_lan_flag_fails_readback(self):
+        class BadReadback(Obj):
+            def __setattr__(self, name, value):
+                super().__setattr__(name, False if name == "bIsLanMatch" else value)
+        self.sdk.construct_object.return_value = BadReadback(**vars(self.fresh))
+        self.assert_failure("settings", "ValueError")
+
+    def test_read_only_settings(self):
+        class ReadOnly(Obj):
+            def __setattr__(self, name, value):
+                raise AttributeError("PRIVATE")
+        self.sdk.construct_object.return_value = ReadOnly(**vars(self.fresh))
+        self.assert_failure("settings", "AttributeError")
+
+    def test_create_exception_is_not_retried(self):
+        self.interface.CreateOnlineGame.side_effect = RuntimeError("PRIVATE")
+        self.assert_failure("create", "RuntimeError")
+        self.interface.CreateOnlineGame.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -26,18 +26,38 @@ class PeerTests(unittest.TestCase):
 
     def test_fixed_destination(self):
         self.assertEqual(lan_peer.GAME, ('127.0.0.1',7777))
+        self.assertEqual(lan_peer.SEARCH, ('127.0.0.1',14001))
+
+    def test_discovery_separates_search_from_game(self):
+        buf=bytearray(b'\x80\x03AA')
+        self.assertEqual(list(lan_peer.frames(buf,True)),[])
+        buf.extend(b'B\x00\x02xy')
+        self.assertEqual(list(lan_peer.frames(buf,True)),[(0x8000,b'AAB'),(0,b'xy')])
+        self.assertEqual(buf, b'')
+
+    def test_reject_search_on_old_client_and_invalid_sizes(self):
+        for enabled, header in [(False,0x8001),(True,0x8000),(True,0x9001),(True,0x4001)]:
+            with self.assertRaises(ValueError):
+                list(lan_peer.frames(bytearray(struct.pack('!H',header)),enabled))
 
 
-def private_test(outer):
+def private_test(outer, discovery=False):
     if (str(os.stat('/proc/self/ns/net').st_ino)==outer or
             [name for _, name in socket.if_nameindex()]!=['lo']):
         raise SystemExit('Needs its own isolated network')
-    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as stub:
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as stub, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as search:
         stub.settimeout(8)
         stub.bind(lan_peer.GAME)
+        if discovery:
+            search.settimeout(8)
+            search.bind(lan_peer.SEARCH)
         thread=threading.Thread(target=lan_peer.listen,
-                                args=(time.monotonic()+10, lambda **kw:None),daemon=True)
+                                args=(time.monotonic()+10, lambda **kw:None,discovery),daemon=True)
         thread.start()
+        if discovery:
+            msg, source=search.recvfrom(1024)
+            assert msg==b'lab-search'
+            search.sendto(b'lab-found',source)
         request, source=stub.recvfrom(1024)
         assert request==b'lab-check'
         stub.sendto(b'lab-ok', source)
@@ -47,7 +67,7 @@ def private_test(outer):
 
 if __name__=='__main__':
     import sys
-    if len(sys.argv)==3 and sys.argv[1]=='--isolated':
-        private_test(sys.argv[2])
+    if len(sys.argv)==3 and sys.argv[1] in ('--isolated','--isolated-lan'):
+        private_test(sys.argv[2],sys.argv[1]=='--isolated-lan')
     else:
         unittest.main()

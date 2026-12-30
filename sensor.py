@@ -1,4 +1,4 @@
-"""Observe only, except for one normal menu-to-map request in steam-travel."""
+"""Observe BL2, optionally request map travel and a single offline LAN session."""
 import time
 import json
 from pathlib import Path
@@ -9,8 +9,9 @@ DEST=Path(__file__).absolute().with_name('world.jsonl')
 count=0
 last=-100.
 events=set()
-MAX_ROWS=640
+MAX_ROWS=1024
 TRAVEL_TARGET = None
+LAN = None
 travel_attempted=False
 LIFECYCLE=('PreLogin','Login','PostLogin','Logout','RestartPlayer')
 
@@ -48,6 +49,8 @@ def sample(obj,event,args=None):
           players=read(lambda:int(world.Game.NumPlayers)),
           limit=read(lambda:int(world.Game.MaxPlayers)),
           identities=read(lambda:len(world.GRI.PRIArray)),**extra)
+    if LAN is not None and event.endswith(':Timer'):
+        LAN.observe(world,engine)
     if (TRAVEL_TARGET is not None and not travel_attempted
             and event.endswith((':StartMatch', ':Timer', ':Tick'))
             and str(world._path_name()).split('.')[0].lower()=='menumap'

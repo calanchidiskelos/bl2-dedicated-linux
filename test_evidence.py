@@ -1,7 +1,28 @@
 """Offline evidence checks using synthetic log lines and game observations."""
 import unittest
 
-from evidence import assess, exit_status
+from evidence import assess, exit_status, lan_ready
+
+
+class DiscoveryEvidence(unittest.TestCase):
+    def setUp(self):
+        self.row=dict(status='active',lan_state=1,lan_port=14001,settings_type='WillowOnlineGameSettings',
+                      flags=dict(bIsLanMatch=1,bIsDedicated=1,bShouldAdvertise=1,bAllowJoinInProgress=1,
+                      NumPublicConnections=1, NumPrivateConnections=0, NumOpenPublicConnections=1))
+
+    def test_live_session(self):
+        self.assertTrue(lan_ready([self.row],3.1))
+        for seconds in (0,2.9,float('nan')):
+            self.assertFalse(lan_ready([self.row],seconds))
+        for invalid in (None,{},dict(action='returned',accepted=True),dict(self.row,lan_state=0),
+                        dict(self.row,lan_port=7777),dict(self.row,settings_type=None)):
+            self.assertFalse(lan_ready([self.row,invalid],4))
+        for k in self.row['flags']:
+            self.assertFalse(lan_ready([dict(self.row,flags=dict(self.row['flags'],**{k:2}))],4))
+
+    def test_missing_beacon_never_counts_as_success(self):
+        self.assertEqual(exit_status(dict(dedicated=True,lan_ready=False,one_peer=False),True),6)
+        self.assertEqual(exit_status(dict(dedicated=True,lan_ready=True,one_peer=False),True),5)
 
 
 MENU = "[0008.31] Log: Bringing World menumap.TheWorld up for play (30)\n"

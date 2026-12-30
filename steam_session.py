@@ -2,7 +2,7 @@
 from pathlib import Path
 import os,json,subprocess as sp,time,stat,socket
 from observe import local_ports
-from evidence import assess,exit_status
+from evidence import assess,exit_status,lan_ready
 root=Path('/home/bl2/.steam/debian-installation')
 apps=root/'steamapps'
 game=apps/'common/Borderlands 2'
@@ -88,7 +88,11 @@ def run(emit,watch=False):
     guest=Path('/run/bl2-peer').is_dir()
     link=None
     ended=None
-    deadline=start+(795 if guest else 180)
+    discovery=os.environ.get('BL2_DISCOVERY')=='1'
+    beacon_since=None
+    beacon_seconds=0
+    announced=False
+    deadline=start+(795 if guest else 120 if discovery else 180)
     steam=sp.Popen(args,**hidden)
     try:
         while time.monotonic()<deadline:
@@ -101,6 +105,15 @@ def run(emit,watch=False):
             bl2='borderlands2.ex' in names
             if bl2:ever=True; last_game=now
             ports=local_ports()
+            if bl2 and ('udp',14001) in ports:
+                if beacon_since is None:
+                    beacon_since=now
+                    emit(beacon_14001=True,elapsed=t)
+                beacon_seconds=now-beacon_since
+            else:
+                if beacon_since is not None:emit(beacon_14001=False,elapsed=t)
+                beacon_since=None
+                beacon_seconds=0
             logs=list(prefix.glob('pfx/drive_c/users/*/Documents/My [Gg]ames/Borderlands 2/WillowGame/Logs/Launch.log'))
             s=summary(logs[0]) if logs else ''
             state=(int(t//10), 'steam' in names,'launcher.exe' in names,bl2,bool(logs),bool(s),('udp',7777) in ports)
@@ -110,13 +123,16 @@ def run(emit,watch=False):
                 udp_since=now
             udp_seconds=now-udp_since if udp_since is not None else 0
             peak_udp=max(udp_seconds,peak_udp)
-            if guest and link is None and udp_seconds>=10:
+            if (guest or discovery) and link is None and udp_seconds>=10 and not announced:
                 snap=observations(game/'sdk_mods/world.jsonl')
-                if assess(s,snap,udp_seconds,target)['dedicated']:
+                available=not discovery or lan_ready(observations(game/'sdk_mods/lan.jsonl'),beacon_seconds)
+                if available and assess(s,snap,udp_seconds,target)['dedicated']:
+                    announced=True
+                    emit(dedicated_map=target,server_no_local_player=True,lan_ready=discovery)
+                if guest and announced:
                     from threading import Thread
                     from lan_peer import listen
-                    emit(dedicated_map=target,server_no_local_player=True)
-                    link=Thread(target=listen,args=(deadline,emit),daemon=True)
+                    link=Thread(target=listen,args=(deadline,emit,discovery),daemon=True)
                     link.start()
             if guest and t>160 and link is None:break
             if link is not None and not link.is_alive():
@@ -132,7 +148,10 @@ def run(emit,watch=False):
         proton=summary(base)
         rows=observations(game/'sdk_mods/world.jsonl') if watch else []
         result=assess(s,rows,udp_seconds,target)
+        if discovery:
+            result['lan_ready']=announced
         emit(ever_game=ever,observations=len(rows),udp_seconds=round(udp_seconds,1),
+             beacon_seconds=round(beacon_seconds,1),
              longest_udp_seconds=round(peak_udp,1),engine_error='ShutdownAfterError' in s,
              dump_found=bool(logs and any(logs[0].parent.glob('*.dmp'))),
              fatal_seen='fatal error' in proton.lower(),
