@@ -37,7 +37,8 @@ def setup(outer, previous, user):
                     'dev','lo','src','127.0.0.1','table','local'],check=True)
     os.execv('/usr/bin/setpriv',['setpriv','--no-new-privs','--bounding-set=-all',
              '--ambient-caps=-all','--inh-caps=-all','/usr/bin/dbus-run-session','--',
-             '/usr/bin/python3','-I','-B','/inside.py','steam-travel',outer])
+             '/usr/bin/python3','-I','-B','/inside.py',
+             'steam-menu' if os.environ.get('BL2_LISTEN_GUEST')=='1' else 'steam-travel',outer])
 
 
 if __name__=='__main__':

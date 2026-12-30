@@ -30,18 +30,57 @@ with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as t:
     need(t.getsockname()[0]=='127.0.0.1','no loopback')
 watch=mode in ('steam-watch','steam-travel','steam-menu')
 need((os.environ.get('BL2_LAB_MENU')=='1')==(mode=='steam-menu'),'Unexpected menu flag')
-if os.environ.get('BL2_CAMPAIGN_GUEST')=='1':
-    need(mode=='steam-travel' and os.environ.get('BL2_LAB_LEVEL')=='Glacial_P'
+if 'BL2_INSTANT_BULLETS' in os.environ:
+    need(os.environ['BL2_INSTANT_BULLETS']=='1' and os.environ.get('BL2_SHOT_ORIGIN')=='1',
+         'Instant bullets require the isolated origin test')
+if 'BL2_SHOT_ORIGIN' in os.environ:
+    need(os.environ['BL2_SHOT_ORIGIN']=='1' and os.environ.get('BL2_PLAY_PROBE')=='1',
+         'Shot origin requires an isolated play probe')
+if 'BL2_PLAY_PROBE' in os.environ:
+    need(os.environ.get('BL2_JOIN_FLOW')=='selection' and os.environ.get('BL2_CAMPAIGN_GUEST')=='1',
+         'Unexpected gameplay observation')
+if 'BL2_MISSION_TRACK' in os.environ:
+    need(os.environ.get('BL2_JOIN_FLOW')=='selection' and os.environ['BL2_MISSION_TRACK']=='1'
+         and ('BL2_CAMPAIGN_GUEST' not in os.environ or os.environ.get('BL2_PLAY_PROBE')=='1'),
+         'Mission tracking requires isolated selection')
+if 'BL2_EARLY_JOURNAL' in os.environ:
+    need(os.environ.get('BL2_MISSION_TRACK')=='1' and os.environ['BL2_EARLY_JOURNAL']=='1',
+         'Early journal requires mission tracking')
+if 'BL2_JOIN_FLOW' in os.environ:
+    need(mode=='steam-travel' and os.environ.get('BL2_LAB_LEVEL')=='Interlude_P'
+         and not Path('/run/bl2-seed').exists() and not Path('/run/bl2-view').exists()
+         and all(os.environ.get(key)=='1' for key in ('BL2_PRIVATE_BROADCAST','BL2_DISCOVERY',
+                 'BL2_DLC_TRACE','BL2_WORLD_SEED','BL2_BEFORE_TRAVEL','BL2_INIT_COMPATIBILITY'))
+         and 'BL2_REFRESH_CONTENT' not in os.environ,'Invalid join observation')
+if os.environ.get('BL2_LISTEN_GUEST')=='1':
+    need(mode=='steam-menu' and os.environ.get('BL2_LAB_LEVEL')=='MenuMap'
+         and all(Path('/run',dir_name).is_dir() for dir_name in ('bl2-peer','bl2-seed','bl2-view'))
+         and all(os.environ.get(key)=='1' for key in ('BL2_PRIVATE_BROADCAST','BL2_DISCOVERY',
+                 'BL2_DLC_TRACE','BL2_MENU_VIEW'))
+         and not any(key in os.environ for key in ('BL2_CAMPAIGN_GUEST','BL2_WORLD_SEED',
+                 'BL2_BEFORE_TRAVEL','BL2_INIT_COMPATIBILITY','BL2_REFRESH_CONTENT')),
+         'Incomplete normal LAN isolation')
+elif os.environ.get('BL2_CAMPAIGN_GUEST')=='1':
+    need(mode=='steam-travel' and os.environ.get('BL2_LAB_LEVEL') in ('Glacial_P','Interlude_P')
          and Path('/run/bl2-peer').is_dir() and not Path('/run/bl2-seed').exists()
          and all(os.environ.get(key)=='1' for key in ('BL2_PRIVATE_BROADCAST','BL2_DISCOVERY',
                  'BL2_DLC_TRACE','BL2_WORLD_SEED','BL2_BEFORE_TRAVEL','BL2_INIT_COMPATIBILITY'))
          and 'BL2_REFRESH_CONTENT' not in os.environ,'Incomplete campaign isolation')
 elif os.environ.get('BL2_DLC_TRACE')=='1':
     need(not Path('/run/bl2-peer').exists(),'No peer during standalone DLC diagnostics')
-emit(isolated=True,network='lo',game='read only',gpu=False,steam_client=steam,gameplay_mods=False,observer=watch,travel=mode=='steam-travel')
+emit(isolated=True,network='lo',game='read only',gpu=False,steam_client=steam,
+     gameplay_mods=any(os.environ.get(k)=='1' for k in ('BL2_SHOT_ORIGIN','BL2_MISSION_TRACK')),
+     observer=watch,travel=mode=='steam-travel')
 sp.run(['ldconfig','-X','-C','/run/ld.so.cache'],check=True)
 if steam:
     from steam_session import run
+    if 'BL2_LAB_AUDIO' in os.environ:
+        need(os.environ['BL2_LAB_AUDIO']=='1' and (os.environ.get('BL2_EARLY_JOURNAL')=='1' or
+             (os.environ.get('BL2_LISTEN_GUEST')=='1' and os.environ.get('BL2_COMPARE_INIT')=='1')),
+             'Unexpected audio request')
+        from private_audio import private_output
+        with private_output(emit):
+            sys.exit(run(emit,watch))
     sys.exit(run(emit,watch))
 wine='/proton/bin/wine'
 os.environ.update(LD_LIBRARY_PATH='/proton/lib/x86_64-linux-gnu:/proton/lib/i386-linux-gnu',

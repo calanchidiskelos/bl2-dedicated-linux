@@ -17,6 +17,7 @@ def main():
     cli.add_argument('mode', choices=declarations())
     cli.add_argument('--guest',action='store_true',help='Allow one private, timed SSH client only after a dedicated map is confirmed')
     cli.add_argument('--campaign-guest',action='store_true',help='Admit one LAN client after the projected campaign and compatibility checks')
+    cli.add_argument('--listen-guest',action='store_true',help='Normal LAN control from the isolated menu, one disposable host and one guest')
     cli.add_argument('--lan-ip',action='store_true',help='Trial using the shipping IP driver in the private LAN only')
     cli.add_argument('--discover',action='store_true',help='Observe session and request an isolated one-slot LAN announcement')
     cli.add_argument('--broadcast',action='store_true',help='Support limited broadcasts in a new loopback-only network inside the lab')
@@ -25,32 +26,68 @@ def main():
     cli.add_argument('--menu-view',action='store_true',help='Allow manual observation and dismissal of informational dialogs on private BL2 only')
     cli.add_argument('--refresh-before-travel',action='store_true',help='Offline dedicated comparison only. Refresh once in MenuMap, then wait before travel')
     cli.add_argument('--init-compatibility',action='store_true',help='Request compatibility bundles with RefreshDLC(True, False) on the offline server')
-    cli.add_argument('--reference-save',type=Path,help='Stage one PC Save0001.sav in a fresh offline test prefix only')
+    cli.add_argument('--reference-save',type=Path,help='Absolute path to the host Save0001.sav. Guest campaign and join-flow use a projection only')
     cli.add_argument('--world-seed',action='store_true',help='Test a one-time application of the reference campaign in the empty offline world')
+    cli.add_argument('--join-flow',choices=('observe','selection'),help='Observe Interlude or prepare character selection in an empty server')
+    cli.add_argument('--mission-track',action='store_true',help='Restore the tracked mission from the validated Interlude journal')
+    cli.add_argument('--early-journal',action='store_true',help='Try restoring the journal during Interlude startup, before ordinary map timers')
+    cli.add_argument('--private-audio',action='store_true',help='Try an ephemeral virtual output in the private lab only')
+    cli.add_argument('--compare-init',action='store_true',help='Collect comparable startup, AI and dialogue observations on Interlude')
+    cli.add_argument('--resume-journal',action='append',default=[],
+                     help='Apply a closed trial in order. Repeat for each subsequent partial journal.')
+    cli.add_argument('--play-probe',action='store_true',help='Test character only. Shorten selection after client reply, request mission tracking once and observe firing')
+    cli.add_argument('--shot-origin',action='store_true',help='Test server-side shot origin correction with the single dedicated probe guest')
+    cli.add_argument('--instant-bullets',action='store_true',help='Try the stock hit scan pathway only for bullets fired by the verified guest')
     cli.add_argument('--map', dest='target', choices=['Interlude_P','Glacial_P','SouthernShelf_P','Sanctuary_P'], default='Interlude_P')
     opt = cli.parse_args()
+    need(not opt.resume_journal or (opt.mission_track and
+         all(re.fullmatch(r'trial-[a-z0-9_]{8}',name) for name in opt.resume_journal)),
+         'Use a closed mission trial name')
+    need(not opt.early_journal or opt.mission_track,'Early journal requires mission tracking')
+    need(not opt.compare_init or (opt.private_audio and (opt.listen_guest or opt.early_journal)
+         and not opt.resume_journal),'Compare the original campaign with private audio')
+    need(not opt.private_audio or opt.early_journal or (opt.listen_guest and opt.compare_init),
+         'Private audio requires the isolated startup test')
+    need(not opt.mission_track or (opt.join_flow=='selection' and
+         (not opt.campaign_guest or opt.play_probe)),'Mission tracking requires selection and a probe for the guest')
+    need(not opt.instant_bullets or opt.shot_origin,'Instant bullets require --shot-origin')
+    need(not opt.shot_origin or opt.play_probe,'Shot origin requires --play-probe')
+    need(not opt.play_probe or (opt.join_flow=='selection' and opt.campaign_guest),
+         'Play probe requires a dedicated selection test with one campaign guest')
+    if opt.join_flow:
+        need(opt.mode=='steam-travel' and opt.target=='Interlude_P' and opt.world_seed
+             and opt.reference_save and opt.discover and opt.broadcast and opt.dlc_trace
+             and opt.refresh_before_travel and opt.init_compatibility
+             and not any((opt.guest,opt.listen_guest,opt.lan_ip,opt.refresh_content,opt.menu_view)),
+             'Join flow requires the isolated Interlude campaign')
     steam = opt.mode.startswith('steam-')
+    if opt.listen_guest:
+        need(opt.mode=='steam-menu' and opt.menu_view and opt.reference_save and opt.discover
+             and opt.broadcast and opt.dlc_trace and not any((opt.guest,opt.campaign_guest,
+                 opt.world_seed,opt.refresh_content,opt.refresh_before_travel,opt.init_compatibility,opt.lan_ip)),
+             'Normal LAN requires the private menu, original DLC startup and a disposable reference')
+        opt.guest=True
     if opt.campaign_guest:
-        need(opt.mode=='steam-travel' and opt.target=='Glacial_P' and opt.discover and opt.broadcast
+        need(opt.mode=='steam-travel' and opt.target in ('Glacial_P','Interlude_P') and opt.discover and opt.broadcast
              and opt.dlc_trace and opt.refresh_before_travel and opt.init_compatibility
              and opt.reference_save and opt.world_seed and not opt.lan_ip and not opt.refresh_content,
-             'Campaign guest requires the complete private Glacial_P LAN trial')
+             'Campaign guest requires the complete private LAN trial')
         opt.guest=True
-    need(not opt.guest or opt.mode=='steam-travel','A private guest requires steam-travel')
+    need(not opt.guest or opt.mode=='steam-travel' or opt.listen_guest,'Invalid guest mode')
     need(not opt.lan_ip or opt.mode=='steam-travel','LAN IP requires steam-travel')
-    need(not opt.discover or opt.mode=='steam-travel','LAN discovery requires steam-travel')
+    need(not opt.discover or opt.mode=='steam-travel' or opt.listen_guest,'Invalid LAN mode')
     need(not opt.broadcast or opt.discover,'Private broadcast requires --discover')
     need(not opt.refresh_content or opt.discover,'Content diagnostic requires --discover')
-    need(not opt.dlc_trace or (opt.mode in ('steam-menu','steam-travel') and (not opt.guest or opt.campaign_guest)),
+    need(not opt.dlc_trace or (opt.mode in ('steam-menu','steam-travel') and (not opt.guest or opt.campaign_guest or opt.listen_guest)),
          'Use the explicit campaign mode to admit a guest during DLC checks')
     need(opt.mode!='steam-menu' or opt.target=='Interlude_P','Menu trial does not accept a travel target')
     need(not opt.menu_view or opt.mode=='steam-menu','Window observation is limited to the offline menu')
     need(not opt.refresh_before_travel or (opt.dlc_trace and opt.discover and not opt.refresh_content),
          'Use one refresh point and a dedicated trace')
     need(not opt.init_compatibility or opt.refresh_before_travel,'Compatibility test requires --refresh-before-travel')
-    need(not opt.reference_save or opt.init_compatibility,'Reference requires the isolated compatibility trial')
-    need(not opt.world_seed or (opt.reference_save and opt.target=='Glacial_P'),
-         'World trial requires the Glacial_P reference')
+    need(not opt.reference_save or opt.init_compatibility or opt.listen_guest,'Invalid reference mode')
+    need(not opt.world_seed or (opt.reference_save and opt.target in ('Glacial_P','Interlude_P')),
+         'World trial requires a supported map and reference save')
     base = opt.installation.resolve(strict=True)
     apps = base/'home/.steam/debian-installation/steamapps'
     game = apps/'common/Borderlands 2'
@@ -117,6 +154,20 @@ def main():
         if opt.init_compatibility:env['BL2_INIT_COMPATIBILITY']='1'
         if opt.world_seed:env['BL2_WORLD_SEED']='1'
         if opt.campaign_guest:env['BL2_CAMPAIGN_GUEST']='1'
+        if opt.join_flow:env['BL2_JOIN_FLOW']=opt.join_flow
+        if opt.mission_track:env['BL2_MISSION_TRACK']='1'
+        if opt.early_journal:env['BL2_EARLY_JOURNAL']='1'
+        if opt.compare_init:env['BL2_COMPARE_INIT']='1'
+        if opt.private_audio:
+            env['BL2_LAB_AUDIO']='1'
+            bind(HERE/'private_audio.py','/private_audio.py')
+        if opt.resume_journal:env['BL2_RESUME_TRIAL']=','.join(opt.resume_journal)
+        if opt.play_probe:env['BL2_PLAY_PROBE']='1'
+        if opt.shot_origin:env['BL2_SHOT_ORIGIN']='1'
+        if opt.instant_bullets:env['BL2_INSTANT_BULLETS']='1'
+        if opt.listen_guest:
+            env['BL2_LISTEN_GUEST']='1'
+            bind(HERE/'normal_lan.py','/normal_lan.py')
         if menu or opt.dlc_trace:env['BL2_DLC_TRACE']='1'
         if opt.discover:env['BL2_DISCOVERY']='1'
         if opt.refresh_content:env['BL2_REFRESH_CONTENT']='1'
@@ -144,7 +195,7 @@ def main():
     run=['/usr/bin/systemd-run','--user','--scope','--unit=bl2-dedicated-lab',
          '--property=CPUQuota='+('200%' if steam else '100%'),'--property=CPUWeight=10','--property=IOWeight=10',
          '--property=MemoryMax='+('4096M' if steam else '2048M'),'--property=MemorySwapMax=0','--property=TasksMax=720',
-         '/usr/bin/timeout','--kill-after=4s','860s' if opt.guest else '330s' if opt.menu_view else '250s' if steam else '145s',*cmd]
+         '/usr/bin/timeout','--kill-after=4s','2280s' if opt.listen_guest else '860s' if opt.guest else '330s' if opt.menu_view else '250s' if steam else '145s',*cmd]
     return subprocess.run(run,stdin=subprocess.DEVNULL).returncode
 if __name__=='__main__':
     sys.path.insert(0,str(HERE))

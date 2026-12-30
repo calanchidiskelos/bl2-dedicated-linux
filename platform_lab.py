@@ -25,8 +25,10 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
     runtime=Path(tempfile.mkdtemp(prefix='trial-',dir=here))
     print('Local trial folder:',runtime.name,flush=True)
     (runtime/'prefix').mkdir()
+    normal=env.get('BL2_LISTEN_GUEST')=='1'
     if reference is not None:
-        need(mode=='steam-travel' and env.get('BL2_INIT_COMPATIBILITY')=='1','Isolated trace required')
+        need((mode=='steam-travel' and env.get('BL2_INIT_COMPATIBILITY')=='1') or
+             (normal and mode=='steam-menu' and env.get('BL2_MENU_VIEW')=='1'),'Isolated trace required')
         source=reference.absolute()
         need(source.name=='Save0001.sav' and source.resolve()==source and source.is_file()
              and 24<source.stat().st_size<=262168,'Invalid reference')
@@ -34,9 +36,15 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
         need(hashlib.sha1(data[20:]).digest()==data[:20],'Damaged save')
         if env.get('BL2_WORLD_SEED')=='1':
             from read_wsg import decode_wsg
-            from campaign import world_seed
-            projection=world_seed(decode_wsg(data))
-        if env.get('BL2_CAMPAIGN_GUEST')=='1':
+            from campaign import campaign, world_seed
+            decoded=decode_wsg(data)
+            projection=world_seed(decoded)
+            if env.get('BL2_RESUME_TRIAL'):
+                from journal_resume import restore_journals
+                projection=restore_journals(here,env.pop('BL2_RESUME_TRIAL').split(','),projection)
+            if env.get('BL2_LAB_LEVEL')=='Interlude_P':
+                need(campaign(decoded)['station']=='Interlude','Save does not point at Interlude')
+        if env.get('BL2_CAMPAIGN_GUEST')=='1' or env.get('BL2_JOIN_FLOW'):
             need(env.get('BL2_WORLD_SEED')=='1','Missing campaign')
             env['BL2_MISSION_COUNT']=str(len(projection['missions']))
         else:
@@ -73,6 +81,11 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
             bind(file,mount/'Binaries/Win32'/file.name)
     cmd+=['--tmpfs',str(folder/'common/Proton 10.0/__pycache__')]
     settings=here/'options.py'
+    if normal and env.get('BL2_COMPARE_INIT')=='1':
+        from private_audio import audio_settings
+        config=Path('WillowGame/Config/DefaultEngine.ini')
+        (runtime/'map.ini').write_bytes(audio_settings((original/config).read_bytes()))
+        bind(runtime/'map.ini',mount/config)
     if mode in ('steam-map','steam-watch','steam-travel'):
         # A private copy is mounted over the read-only original for this namespace only.
         config=Path('WillowGame/Config/DefaultEngine.ini')
@@ -91,6 +104,9 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
             # Enable connection diagnostics, leaving DevNetTraffic suppressed.
             need(data.count(b'[Core.System]')==1,'Unknown logging configuration')
             data=data.replace(b'[Core.System]',b'[Core.System]\r\n-Suppress=DevNet')
+        if env.get('BL2_LAB_AUDIO')=='1':
+            from private_audio import audio_settings
+            data=audio_settings(data)
         (runtime/'map.ini').write_bytes(data)
         bind(runtime/'map.ini',mount/config)
     if mode in ('steam-watch','steam-travel','steam-menu'):
@@ -118,25 +134,65 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
                 compatibility=env.get('BL2_INIT_COMPATIBILITY')=='1'
                 source=(here/'dlc_trace.py').read_text()+'\n'+source.replace(
                     'TRACE = None', f"TRACE = DlcTrace(DEST.with_name('dlc.jsonl'), hooks, before={before}, compatibility={compatibility})")
-                guest_trace=env.get('BL2_CAMPAIGN_GUEST')=='1'
+                guest_trace=normal or env.get('BL2_CAMPAIGN_GUEST')=='1' or bool(env.get('BL2_JOIN_FLOW'))
                 source=(here/'init_watch.py').read_text()+'\n'+source.replace(
-                    'INIT_WATCH = None', f"INIT_WATCH = InitWatch(DEST.with_name('startup.jsonl'), unrealsdk, guest={guest_trace})")
+                    'INIT_WATCH = None', f"INIT_WATCH = InitWatch(DEST.with_name('startup.jsonl'), unrealsdk, guest={guest_trace}, listen={normal})")
                 if env.get('BL2_WORLD_SEED')=='1':
                     source=(here/'world_seed.py').read_text()+'\n'+source.replace(
-                        'WORLD_SEED = None', 'WORLD_SEED = WorldSeed(unrealsdk, INIT_WATCH, '+repr(projection)+')')
-            if env.get('BL2_DISCOVERY')=='1':
+                        'WORLD_SEED = None', 'WORLD_SEED = WorldSeed(unrealsdk, INIT_WATCH, '+repr(projection)+','+repr(env['BL2_LAB_LEVEL'])+')')
+                    if env.get('BL2_JOIN_FLOW'):
+                        source=source.replace('JOIN_FLOW = None',(here/'join_flow.py').read_text()+
+                            "\nJOIN_FLOW = JoinFlow(DEST.with_name('join.jsonl'), INIT_WATCH, "+repr(env['BL2_JOIN_FLOW'])+")")
+                        if env.get('BL2_MISSION_TRACK')=='1':
+                            source=source.replace('MISSION_TRACK = None',(here/'mission_track.py').read_text()+
+                                "\nMISSION_TRACK = MissionTrack(DEST.with_name('mission.jsonl'), INIT_WATCH, WORLD_SEED)")
+                            if env.get('BL2_EARLY_JOURNAL')=='1':
+                                source=source.replace('MAP_START = None',(here/'garage_probe.py').read_text()+'\n'+
+                                    (here/'map_start.py').read_text()+
+                                    "\nMAP_START = MapStart(DEST.with_name('map_start.jsonl'), MISSION_TRACK)")
+                                if env.get('BL2_CAMPAIGN_GUEST')=='1':
+                                    source=source.replace('AI_WATCH = None',(here/'ai_watch.py').read_text()+
+                                        "\nAI_WATCH = AIWatch(DEST.with_name('ai.jsonl'), MISSION_TRACK)")
+                                    source=source.replace('DIALOG_WATCH = None',(here/'dialog_watch.py').read_text()+
+                                        "\nDIALOG_WATCH = DialogWatch(DEST.with_name('dialog.jsonl'), MISSION_TRACK)")
+                        if env.get('BL2_PLAY_PROBE')=='1':
+                            probe=(here/'play_probe.py').read_text()
+                            extra=''
+                            if env.get('BL2_SHOT_ORIGIN')=='1':
+                                probe=(here/'shot_origin.py').read_text()+'\n'+probe+'\n'+(here/'throw_probe.py').read_text()
+                                extra=', fix_origin=True, instant='+repr(env.get('BL2_INSTANT_BULLETS')=='1')
+                            source=source.replace('PLAY_PROBE = None',probe+
+                                f"\nPLAY_PROBE = PlayProbe(DEST.with_name('play.jsonl'), INIT_WATCH{extra})"+
+                                ('\nPLAY_PROBE.tracking=True' if env.get('BL2_MISSION_TRACK')=='1' else ''))
+            if normal:
+                source=source.replace('JOIN_FLOW = None',(here/'join_flow.py').read_text()+
+                    "\nJOIN_FLOW = JoinFlow(DEST.with_name('join.jsonl'), INIT_WATCH, 'observe')")
+                source=(here/'normal_lan.py').read_text()+'\n'+source.replace(
+                    'LAN = None', "LAN = NormalLan(unrealsdk, DEST.with_name('lan.jsonl'))")
+            elif env.get('BL2_DISCOVERY')=='1':
                 refresh=env.get('BL2_REFRESH_CONTENT')=='1'
                 source=(here/'discovery.py').read_text()+'\n'+source.replace(
                     'LAN = None', f"LAN = LanSession(unrealsdk, TRAVEL_TARGET, DEST.with_name('lan.jsonl'), refresh={refresh})")
+            if env.get('BL2_COMPARE_INIT')=='1':
+                parts=['dialog_watch','ai_watch','compare_dialog','compare_ai','compare_garage','compare_init']
+                code='\n'.join((here/(part+'.py')).read_text() for part in parts if
+                      not (part=='dialog_watch' and 'class DialogWatch:' in source or
+                           part=='ai_watch' and 'class AIWatch:' in source))
+                source=source.replace('WORLD_COMPARE = None',code+
+                    "\nWORLD_COMPARE = InitCompare(DEST.with_name('compare.jsonl'), INIT_WATCH)")
             sensor=runtime/'travel.py'
             if mode=='steam-travel':
                 source=source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL']))
+            compile(source,'sensor.py','exec')
             sensor.write_text(source)
         bind(sensor,mount/'sdk_mods/__main__.py')
         settings=runtime/'options.py'
-        settings.write_text((here/'options.py').read_text()+"\nif user_settings: user_settings['WINEDLLOVERRIDES']='ddraw=n,b'\n")
+        options=(here/'options.py').read_text()
+        if normal:
+            options=options.replace("'-ResX=640','-ResY=360'","'-ResX=384','-ResY=216'",1)
+        settings.write_text(options+"\nif user_settings: user_settings['WINEDLLOVERRIDES']='ddraw=n,b'\n")
     bind(settings,folder/'common/Proton 10.0/user_settings.py')
     bind(here/'steam_session.py','/steam_session.py')
     env.update(XDG_DATA_HOME='/home/bl2/.local/share',XDG_CONFIG_HOME='/home/bl2/.config',
                XDG_CACHE_HOME='/home/bl2/.cache',XDG_SESSION_TYPE='x11',XDG_CURRENT_DESKTOP='Openbox',
-               SHELL='/bin/bash',PROTON_USE_WINED3D='1',PROTON_LOG='1',PROTON_LOG_DIR='/tmp',LP_NUM_THREADS='1')
+               SHELL='/bin/bash',PROTON_USE_WINED3D='1',PROTON_LOG='1',PROTON_LOG_DIR='/tmp',LP_NUM_THREADS='2' if normal else '1')

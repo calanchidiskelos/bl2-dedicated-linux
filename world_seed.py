@@ -2,7 +2,10 @@
 
 
 class WorldSeed:
-    def __init__(self,sdk,watch,projection):
+    def __init__(self,sdk,watch,projection,target='Glacial_P'):
+        if target not in ('Glacial_P','Interlude_P'):
+            raise ValueError('Unsupported reference map')
+        self.target=target.lower()
         self.sdk=sdk
         self.watch=watch
         self.seed=projection
@@ -128,9 +131,9 @@ class WorldSeed:
         self.stage='readback'
         self.snapshot(gri,tracker)
 
-    def poll(self,world,engine):
+    def poll(self,world,engine,early=False):
         if (self.attempted and self.recheck is None and self.accepted and self.measured<3
-                and iw_route(world).split('.')[0].lower()=='glacial_p' and int(world.NetMode)==1
+                and iw_route(world).split('.')[0].lower()==self.target and int(world.NetMode)==1
                 and not len(engine.GamePlayers) and world.Game.NumPlayers==1 and world.Game.MaxPlayers==1
                 and not len(world.PreparingLevelNames) and world.GRI and world.GRI.MissionTracker):
             if self.join_time is None:self.join_time=world.TimeSeconds
@@ -144,13 +147,13 @@ class WorldSeed:
                 except Exception as exc:self.log(error=type(exc).__name__)
             return
         if self.attempted and self.recheck is None:return
-        if (iw_route(world).split('.')[0].lower()!='glacial_p' or int(world.NetMode)!=1
+        if (iw_route(world).split('.')[0].lower()!=self.target or int(world.NetMode)!=1
                 or len(engine.GamePlayers)!=0 or world.Game.NumPlayers!=0 or world.Game.MaxPlayers!=1
                 or len(world.PreparingLevelNames) or not len(world.StreamingLevels) or not world.GRI
                 or len(world.GRI.PRIArray) or not world.GRI.MissionTracker):
             return
         if self.started is None:self.started=world.TimeSeconds
-        if world.TimeSeconds-self.started<3:return
+        if not early and world.TimeSeconds-self.started<3:return
         gri=world.GRI
         tracker=gri.MissionTracker
         if not self.attempted:

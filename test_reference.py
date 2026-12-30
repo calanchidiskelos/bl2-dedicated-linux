@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace as Record
 from unittest.mock import Mock, patch
@@ -6,7 +7,109 @@ import unittest
 from campaign import campaign, fields, world_seed as project_world
 from steam_session import seed_copy
 import world_seed
-from init_watch import iw_route, iw_get, iw_scalar, iw_names, InitWatch
+from init_watch import iw_route, iw_get, iw_scalar, iw_names, iw_character, InitWatch
+
+
+class CharacterTests(unittest.TestCase):
+    def setUp(self):
+        self.engine=Record(GamePlayers=[])
+        self.pri=Record(bSaveGameLoaded=False,ExpLevel=51,PlayerName='private-name')
+        self.world=Record(NetMode=1,PreparingLevelNames=[],GRI=Record(PRIArray=[self.pri]),
+                          Game=Record(NumPlayers=1,MaxPlayers=1))
+        self.pc=Record(Class=Record(Name='WillowPlayerController'),PlayerReplicationInfo=self.pri,
+                       bDeleteMe=False,WorldInfo=self.world,GetExpLevelLoadedFromSavedGame=lambda:51,
+                       GetCurrentPlaythrough=lambda:2,MissionPlaythroughs=[],MissionPlaythroughData=None)
+        self.pri.Owner=self.pc
+        self.pc.Pawn=Record(Controller=self.pc,WorldInfo=self.world,bDeleteMe=False,
+                            GetExpLevel=lambda:1,GetGameStage=lambda:50,Weapon=None,
+                            InvManager=Record(Backpack=['private-item'],InventoryChain=None))
+
+    def test_detect_mismatch_without_exposing_items(self):
+        state=iw_character(self.world,self.engine)
+        self.assertEqual((state['save_level'],state['level'],state['stage']),(51,1,50))
+        self.assertEqual(state['backpack'],1)
+        self.assertIsNone(state['equipped'])
+        self.assertIsNone(state['mission_data'])
+        self.assertEqual(state['mission_pages'],0)
+        self.assertFalse(state['loaded'])
+        self.assertFalse(state['weapon'])
+        self.assertNotIn('private',str(state))
+
+    def test_only_one_remote_player_and_verified_pawn(self):
+        for obj,key,value in [(self.engine,'GamePlayers',[1]),(self.world,'NetMode',2),
+                              (self.world.Game,'NumPlayers',0),(self.world.GRI,'PRIArray',[1,2])]:
+            with patch.object(obj,key,value):self.assertIsNone(iw_character(self.world,self.engine))
+        self.pc.Pawn.Controller=None
+        self.assertNotIn('weapon',iw_character(self.world,self.engine))
+        self.pri.Owner=None
+        self.assertEqual(iw_character(self.world,self.engine),dict(owner=False))
+
+    def test_bounded_guest_observation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'events'
+            normal=InitWatch(path,Record())
+            normal.character_tick(self.world,self.engine)
+            self.assertEqual(normal.character_samples,0)
+            guest=InitWatch(path,Record(),guest=True)
+            for i in range(75):
+                guest.character_deadline=0
+                guest.character_tick(self.world,self.engine)
+            self.assertEqual(guest.character_samples,70)
+            self.assertNotIn('private',path.read_text())
+            self.assertIn('"save_level": 51',path.read_text())
+
+    def test_logout_snapshot_skips_timer_and_does_not_invoke_game_functions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'events'
+            guest=InitWatch(path,Record(),guest=True)
+            guest.character_samples=70
+            self.pri.bIsSaving=False
+            self.pc.GetExpLevelLoadedFromSavedGame=Mock(side_effect=AssertionError)
+            self.pc.CanSaveGame=Mock(side_effect=AssertionError)
+            self.pc.SaveGame=Mock(side_effect=AssertionError)
+            for name in ('CanSaveGame','DoReceivedSaveGameValuesMatchExpected'):
+                self.assertIn(name,guest.guest_events['WillowGame.WillowPlayerController'])
+                after=guest.guest_observer(name)
+                for value in (True,False,False,0,None,'private'):
+                    self.assertIsNone(after(self.pc,'private',value,None))
+            guest.guest_observer('SaveGame')(self.pc,'private-filename',None,None)
+            guest.before_logout(self.world,self.engine)
+            self.pc.GetExpLevelLoadedFromSavedGame.assert_not_called()
+            self.pc.CanSaveGame.assert_not_called()
+            self.pc.SaveGame.assert_not_called()
+            self.assertNotIn('private',path.read_text())
+            snapshot=json.loads(path.read_text().splitlines()[-1])
+            self.assertEqual(snapshot['before_logout'],dict(loaded=False,saving=False,pri_level=51))
+            self.assertEqual(snapshot['observed_events']['SaveGame'],1)
+            self.assertEqual(snapshot['server_checks']['CanSaveGame'],dict(yes=1,no=2,unknown=3))
+
+    def test_boundaries_record_counts_before_and_after_without_player_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'events'
+            guest=InitWatch(path,Record(),guest=True)
+            self.world.Game.NumPlayers=0
+            guest.guest_boundary('private',self.world,self.engine)
+            guest.guest_boundary('prelogin',self.world,self.engine)
+            guest.guest_observer('CanSaveGame')(self.pc,'private',False,None)
+            guest.guest_boundary('after_logout',self.world,self.engine)
+            rows=[json.loads(line) for line in path.read_text().splitlines() if 'guest_boundary' in line]
+            self.assertEqual([x['guest_boundary'] for x in rows],['prelogin','after_logout'])
+            self.assertEqual(rows[0]['observed_events'],{})
+            self.assertEqual(rows[1]['server_checks']['CanSaveGame']['no'],1)
+            self.assertNotIn('private',path.read_text())
+
+    def test_logout_snapshot_only_for_one_remote_guest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'events'
+            InitWatch(path,Record()).before_logout(self.world,self.engine)
+            guest=InitWatch(path,Record(),guest=True)
+            with patch.object(self.engine,'GamePlayers',[1]):
+                guest.before_logout(self.world,self.engine)
+            with patch.object(self.world.Game,'NumPlayers',0):
+                guest.before_logout(self.world,self.engine)
+            self.assertNotIn('before_logout',path.read_text())
+            guest.before_logout(self.world,self.engine)
+            self.assertIsNone(json.loads(path.read_text().splitlines()[-1])['before_logout']['saving'])
 
 
 class ReferenceTests(unittest.TestCase):
@@ -55,6 +158,22 @@ class ReferenceTests(unittest.TestCase):
             probe.poll(world,engine)
             probe.apply.assert_not_called()
             self.assertEqual(probe.snapshot.call_count,3)
+
+    def test_interlude_never_initializes_on_a_different_map(self):
+        world=Record(_path_name=lambda:'Glacial_P.TheWorld',NetMode=1,TimeSeconds=10,
+                     GRI=Record(PRIArray=[],MissionTracker=Record()),PreparingLevelNames=[],
+                     StreamingLevels=[1],Game=Record(NumPlayers=0,MaxPlayers=1))
+        engine=Record(GamePlayers=[])
+        with patch.object(world_seed,'iw_route',iw_route,create=True):
+            probe=world_seed.WorldSeed(Record(),Mock(),{},'Interlude_P')
+            probe.poll(world,engine)
+            self.assertIsNone(probe.started)
+            world._path_name=lambda:'Interlude_P.TheWorld'
+            probe.poll(world,engine)
+            self.assertEqual(probe.started,10)
+            self.assertFalse(probe.attempted)
+            with self.assertRaises(ValueError):
+                world_seed.WorldSeed(Record(),Mock(),{},'Unknown_P')
 
     def test_world_uses_native_mode_and_journal_without_a_player(self):
         helpers=dict(iw_route=iw_route,iw_get=iw_get,iw_scalar=iw_scalar,iw_names=iw_names)

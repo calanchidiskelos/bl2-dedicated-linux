@@ -193,7 +193,7 @@ class DlcTrace:
                 self.last_time=now
             return
         title=str(world._path_name()).split('.')[0].lower()
-        row={'world':title if title in ('menumap','glacial_p','loader') else 'other',
+        row={'world':title if title in ('menumap','glacial_p','interlude_p','loader') else 'other',
              'net':int(world.NetMode),'local':len(engine.GamePlayers),
              'state':dlc_status(dlc_read(manager,'ContentState'))}
         row.update({name:dlc_count(manager,name) for name in COUNTS})

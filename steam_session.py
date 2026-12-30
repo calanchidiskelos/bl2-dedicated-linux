@@ -2,7 +2,7 @@
 from pathlib import Path
 import os,json,subprocess as sp,time,stat,socket
 from observe import local_ports
-from evidence import assess,exit_status,lan_ready,content_enumerated,campaign_ready
+from evidence import assess,exit_status,lan_ready,content_enumerated,campaign_ready,publication_evidence
 root=Path('/home/bl2/.steam/debian-installation')
 apps=root/'steamapps'
 game=apps/'common/Borderlands 2'
@@ -75,6 +75,59 @@ def observations(path):
         return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     except ValueError:
         return []
+
+def normal_peer_allowed(staged,lan_rows,startup,udp_seconds,beacon_seconds):
+    from normal_lan import normal_ready
+    if not staged or not staged.is_file() or not normal_ready(lan_rows,udp_seconds,beacon_seconds):
+        return False
+    registered={row['guest_registered'] for row in startup if 'guest_registered' in row}
+    return (len(registered)==29 and not any('guest_unavailable' in row for row in startup)
+            and {'SaveGame','CanSaveGame','CreateSaveGameReplicationChannel','ApplyPlayerSaveGameData',
+                 'ApplyInventorySaveGameData','ServerRequestMissionData'}<=registered)
+
+def normal_outcome(rows):
+    # A local host also logs in. Require the actual 1 -> 2 -> 1 transition.
+    joined=False
+    for row in rows:
+        if row.get('net')!=2 or row.get('local')!=1:continue
+        if row.get('event')=='WillowGame.WillowCoopGameInfo:PostLogin' and row.get('players')==2:
+            joined=True
+        if joined and row.get('event')=='WillowGame.WillowCoopGameInfo:Logout' and row.get('players')==1:
+            return True
+    return False
+
+
+def origin_ready(rows):
+    if not rows or not all(isinstance(row,dict) for row in rows):return False
+    if any('origin_disabled' in row for row in rows):return False
+    return next((row.get('origin_ready') is True for row in rows if not row.get('origin_pending')),False)
+
+
+def mission_ready(rows):
+    """Only enable a guest after a stable, selected mission on the empty server."""
+    if not rows or any(not isinstance(r,dict) or 'error' in r for r in rows):return False
+    initial=[r['saved'] for r in rows if 'saved' in r]
+    if len(initial)!=1 or type(initial[0]) is not int or not 0<=initial[0]<128:return False
+    idx=initial[0]
+    state=rows[-1].get('retained')
+    return (any(type(r.get('candidate')) is int and r['candidate']==idx and r.get('eligible') is True for r in rows)
+            and rows[-1].get('ready') is True and rows[-1].get('bound') is True and isinstance(state,dict)
+            and all(type(state.get(k)) is int and state[k]==idx for k in ('field','getter')))
+
+
+def selection_ready(rows):
+    if not all(isinstance(x,dict) and (
+            'join_status' in x or (x.get('join_event')=='UpdateStartGameState'
+            and type(x.get('players')) is int and x['players']==0)) for x in rows):
+        return False
+    states=[x for x in rows if 'join_status' in x]
+    return (len(states)==5 and [x['join_status'] for x in states]==['hooks','baseline','advance','advance','ready']
+            and states[0].get('failures')==[] and states[0].get('waiting') is True
+            and states[0].get('count')==36 and rows[-1] is states[-1]
+            and all(type(x.get(k)) is int and x[k]==value
+                    for x,value in zip(states[1:],(0,1,2,2)) for k in ('game_state','gri_state'))
+            and all(type(states[-1].get(k)) is int and states[-1][k]==0 for k in ('local','players')))
+
 def run(emit,watch=False):
     if any(prefix.iterdir()) or any(p.exists()!=watch for p in (game/'Binaries/Win32/ddraw.dll',game/'Binaries/Win32/Plugins',game/'sdk_mods')):
         raise SystemExit('Game environment is not clean')
@@ -110,10 +163,14 @@ def run(emit,watch=False):
     seed=Path('/run/bl2-seed')
     staging=seed.is_dir()
     campaign=os.environ.get('BL2_CAMPAIGN_GUEST')=='1'
-    if campaign and (not guest or staging or menu or target!='Glacial_P'):
+    normal=os.environ.get('BL2_LISTEN_GUEST')=='1'
+    if normal and not (watch and menu and guest and staging and view and not campaign
+            and os.environ.get('BL2_DISCOVERY')=='1' and os.environ.get('BL2_PRIVATE_BROADCAST')=='1'):
+        raise SystemExit('Normal LAN requires an isolated host and guest')
+    if campaign and (not guest or staging or menu or target not in ('Glacial_P','Interlude_P')):
         raise SystemExit('Private LAN campaign cannot mount a save')
     expected=int(os.environ['BL2_MISSION_COUNT']) if campaign else 0
-    if staging and (guest or menu or os.environ.get('BL2_INIT_COMPATIBILITY')!='1'):
+    if staging and not normal and (guest or menu or os.environ.get('BL2_INIT_COMPATIBILITY')!='1'):
         raise SystemExit('Incompatible trial')
     staged=None
     link=None
@@ -122,9 +179,14 @@ def run(emit,watch=False):
     beacon_since=None
     beacon_seconds=0
     announced=False
-    deadline=start+(795 if guest else 285 if view else 142 if os.environ.get('BL2_DLC_TRACE')=='1' else 120 if discovery else 180)
+    # Allow a slow first DLC load, then the same limited guest window as before.
+    deadline=start+(2200 if normal else 795 if guest else 285 if view else 142 if os.environ.get('BL2_DLC_TRACE')=='1' else 120 if discovery else 180)
     if staging and os.environ.get('BL2_WORLD_SEED')=='1':deadline=start+161
+    selecting=os.environ.get('BL2_JOIN_FLOW')=='selection'
+    shot_origin=os.environ.get('BL2_SHOT_ORIGIN')=='1'
+    if selecting and not guest:deadline=start+175
     steam=sp.Popen(args,**hidden)
+    audio_at=30 if os.environ.get('BL2_LAB_AUDIO')=='1' else None
     try:
         while time.monotonic()<deadline:
             now=time.monotonic()
@@ -134,10 +196,18 @@ def run(emit,watch=False):
                 try:names.append((pid/'comm').read_text().strip().lower())
                 except OSError:pass
             bl2='borderlands2.ex' in names
+            if bl2 and audio_at is not None and t>=audio_at:
+                audio_at=t+30
+                try:
+                    from private_audio import inspect_audio
+                    emit(private_audio=inspect_audio(),elapsed=t)
+                except Exception:
+                    audio_at=None
+                    emit(audio_probe_unavailable=True)
             if staging and staged is None:
                 staged=seed_copy(prefix,seed)
                 if staged is not None:emit(staged_reference=True,elapsed=t,already_in_game=bl2)
-            if view and bl2:
+            if view and bl2 and link is None:
                 view.check(emit)
                 if (Path('/run/bl2-view/finish').is_file() and t>=130):
                     emit(menu_observation_complete=True)
@@ -166,12 +236,24 @@ def run(emit,watch=False):
                 snap=observations(game/'sdk_mods/world.jsonl')
                 lan_rows=observations(game/'sdk_mods/lan.jsonl') if discovery else []
                 available=not discovery or lan_ready(lan_rows,beacon_seconds)
+                if selecting:
+                    available=available and selection_ready(observations(game/'sdk_mods/join.jsonl'))
+                if shot_origin:
+                    available=available and origin_ready(observations(game/'sdk_mods/origin.jsonl'))
+                if os.environ.get('BL2_MISSION_TRACK')=='1':
+                    available=available and mission_ready(observations(game/'sdk_mods/mission.jsonl'))
                 if guest and os.environ.get('BL2_REFRESH_CONTENT')=='1':
                     available=available and content_enumerated(lan_rows)
                 if campaign:
                     available=available and campaign_ready(snap,observations(game/'sdk_mods/dlc.jsonl'),
-                        observations(game/'sdk_mods/startup.jsonl'),expected)
-                if available and assess(s,snap,udp_seconds,target)['dedicated']:
+                        observations(game/'sdk_mods/startup.jsonl'),expected,target)
+                if normal:
+                    if normal_peer_allowed(staged,lan_rows,observations(game/'sdk_mods/startup.jsonl'),
+                            udp_seconds,beacon_seconds):
+                        announced=True
+                        deadline=min(deadline,now+795)
+                        emit(normal_lan=True,local=1,lan_ready=True)
+                elif available and assess(s,snap,udp_seconds,target)['dedicated']:
                     announced=True
                     if campaign:emit(campaign_ready=True,missions=expected,dlc=36,compatibility=21,local=0)
                     emit(dedicated_map=target,server_no_local_player=True,lan_ready=discovery)
@@ -181,7 +263,7 @@ def run(emit,watch=False):
                     broadcast=os.environ.get('BL2_PRIVATE_BROADCAST')=='1'
                     link=Thread(target=listen,args=(deadline,emit,discovery,broadcast),daemon=True)
                     link.start()
-            if guest and t>(215 if campaign else 160) and link is None:break
+            if guest and t>(1400 if normal else 215 if campaign else 160) and link is None:break
             if link is not None and not link.is_alive():
                 if ended is None:ended=now
                 if now-ended>=15:break
@@ -198,11 +280,15 @@ def run(emit,watch=False):
         proton=summary(base)
         rows=observations(game/'sdk_mods/world.jsonl') if watch else []
         result=assess(s,rows,udp_seconds,target)
-        if menu:
+        if normal:
+            result={'normal_lan':announced,'guest_roundtrip':normal_outcome(rows)}
+        elif menu:
             from evidence import menu_observed
             result['menu_observed']=menu_observed(s,rows) and not peak_udp
         if discovery:
             result['lan_ready']=announced
+        if selecting and guest:
+            result['publication']=publication_evidence(observations(game/'sdk_mods/join.jsonl'))
         emit(ever_game=ever,observations=len(rows),udp_seconds=round(udp_seconds,1),
              beacon_seconds=round(beacon_seconds,1),
              longest_udp_seconds=round(peak_udp,1),engine_error='ShutdownAfterError' in s,
@@ -222,5 +308,6 @@ def run(emit,watch=False):
         else:emit(steam_exit=steam.returncode)
     if steam.returncode!=0:return 4
     if not ever:return 2
+    if normal:return 0 if announced and result['guest_roundtrip'] else 8
     if menu:return 0 if result['menu_observed'] else 7
     return exit_status(result,guest)

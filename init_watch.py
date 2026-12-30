@@ -50,6 +50,22 @@ def iw_scalar(value):
     return None
 
 
+def iw_start_state(obj):
+    """Keep unknown values distinct from SGS_None."""
+    state=iw_get(obj,'StartGameState')
+    if isinstance(state,(str,bytes,bool,float)) or state is None:return None
+    try:
+        value=int(state)
+        if 0<=value<=4:return value
+    except (TypeError,ValueError,OverflowError):
+        pass
+    return None
+
+
+def iw_start_pair(world):
+    return dict(game_state=iw_start_state(world.Game),gri_state=iw_start_state(world.GRI))
+
+
 def iw_arg(prop,depth=0):
     desc=[str(prop.Name),str(prop.Class.Name),int(prop.PropertyFlags)&0x7ff]
     if depth<2:
@@ -68,27 +84,138 @@ def iw_call(obj,method):
     except Exception:
         return None
 
+
+def iw_present(obj,key):
+    try:
+        return getattr(obj,key) is not None
+    except Exception:
+        return None
+
+
+def iw_length(obj,key):
+    try:
+        entries=getattr(obj,key)
+        if isinstance(entries,(str,bytes)):return None
+        n=len(entries)
+        if 0<=n<=8192:return n
+    except Exception:
+        return None
+
+
+def iw_listen_host(world,engine):
+    """A local actor must belong to this world, even during map transitions."""
+    try:
+        if int(world.NetMode)!=2 or len(engine.GamePlayers)!=1:return None
+        host=engine.GamePlayers[0].Actor
+        if (host is not None and str(host.Class.Name)=='WillowPlayerController'
+                and host.bDeleteMe is False and host.WorldInfo==world):
+            return host
+    except Exception:
+        pass
+    return None
+
+
+def iw_remote_pri(world,engine,listen=False):
+    if listen:
+        # PRI order isn't stable. Both owners must point back to their own PRI.
+        try:
+            host=iw_listen_host(world,engine)
+            if (host is None or world.Game.NumPlayers!=2 or len(world.PreparingLevelNames)
+                    or len(world.GRI.PRIArray)!=2):
+                return None
+            found_host=False
+            guest=None
+            for pri in world.GRI.PRIArray:
+                owner=pri.Owner
+                if (owner is None or str(owner.Class.Name)!='WillowPlayerController'
+                        or owner.bDeleteMe is not False or owner.WorldInfo!=world
+                        or owner.PlayerReplicationInfo!=pri):
+                    return None
+                if owner==host:found_host=True
+                else:guest=pri
+            return guest if found_host else None
+        except Exception:
+            return None
+    if (int(world.NetMode)!=1 or len(engine.GamePlayers)!=0 or world.Game.NumPlayers!=1
+            or world.Game.MaxPlayers!=1 or len(world.PreparingLevelNames)
+            or len(world.GRI.PRIArray)!=1):
+        return None
+    return world.GRI.PRIArray[0]
+
+
+def iw_character(world,engine,listen=False):
+    """Only sample the single remote owner. Missing data must not look like zero."""
+    pri=iw_remote_pri(world,engine,listen)
+    if pri is None:return None
+    pc=iw_get(pri,'Owner')
+    if (pc is None or str(pc.Class.Name)!='WillowPlayerController' or iw_get(pc,'bDeleteMe') is not False
+            or iw_get(pc,'WorldInfo')!=world or iw_get(pc,'PlayerReplicationInfo')!=pri):
+        return dict(owner=False)
+    state=dict(owner=True,loaded=iw_scalar(iw_get(pri,'bSaveGameLoaded')),
+               saving=iw_scalar(iw_get(pri,'bIsSaving')),
+               waiting_id=iw_scalar(iw_get(pc,'bWaitingForSaveGameId')),
+               waiting_character=iw_scalar(iw_get(pc,'bWaitingForAsyncCharacterLoad')),
+               loading_class=iw_scalar(iw_get(pc,'bLoadingCharacterPackageForClassSwitch')),
+               holding=iw_scalar(iw_get(pc,'bIsInHolding')),
+               has_class=iw_present(pc,'CharacterClass'),last_save=iw_present(pc,'LastLoadedSaveGame'),
+               pri_level=iw_scalar(iw_get(pri,'ExpLevel')),
+               save_level=iw_scalar(iw_call(pc,'GetExpLevelLoadedFromSavedGame')),
+               mode=iw_scalar(iw_call(pc,'GetCurrentPlaythrough')),
+               mission_pages=iw_length(pc,'MissionPlaythroughs'),
+               mission_data=iw_length(pc,'MissionPlaythroughData'))
+    pawn=iw_get(pc,'Pawn')
+    state['possessed']=bool(pawn is not None and iw_get(pawn,'Controller')==pc
+                            and iw_get(pawn,'WorldInfo')==world and iw_get(pawn,'bDeleteMe') is False)
+    if not state['possessed']:return state
+    manager=iw_get(pawn,'InvManager')
+    shield=iw_call(pawn,'GetMaxShieldStrength')
+    state.update(level=iw_scalar(iw_call(pawn,'GetExpLevel')),
+                 stage=iw_scalar(iw_call(pawn,'GetGameStage')),
+                 inventory_stage=iw_scalar(iw_call(pawn,'GetGameStageForSpawnedInventory')),
+                 weapon=iw_present(pawn,'Weapon'),inventory_manager=iw_present(pawn,'InvManager'),
+                 shield_capacity_positive=shield>0 if type(shield) in (float,int) else None,
+                 inventory_head=iw_present(manager,'InventoryChain'),
+                 backpack=iw_length(manager,'Backpack'),equipped=iw_length(manager,'EquippedItems'),
+                 weapons=iw_length(manager,'EquippedWeapons'))
+    return state
+
+
 class InitWatch:
     # Server-visible events only. An absent callback alone does not establish
     # that the remote client skipped a step. Never inspect save/RPC parameters.
     guest_events={
         'WillowGame.WillowPlayerController': frozenset((
+            'CanSaveGame','SaveGame','SavePlayerSaveGameData',
+            'CheckSentFullSaveGame','DoReceivedSaveGameValuesMatchExpected',
             'AttemptReplicateSaveGame','CreateSaveGameReplicationChannel',
             'NotifyReceivedSaveGameChannel','ClientApplySaveGame','ServerSetSaveGameData',
             'ServerUpdatePRIWithSaveGame','ServerSetItemSaveGameData',
             'ServerSetWeaponSaveGameData','ServerItemSaveGameDataCompleted',
             'ApplyPlayerSaveGameData','ApplyInventorySaveGameData','ApplyWeaponSaveGameData',
-            'ServerRequestMissionData','ClientReceiveMissionData','ClientValidateMissionData')),
+            'ServerSetInventorySlotSaveGameData','ServerSkillSaveGameDataCompleted',
+            'NotifyClosedSaveGameChannel','FinishSaveGameLoad','ClientPublishCachedSaveGameToPRI',
+            'ApplyMissionSaveGameData','RequestMissionData','ServerRequestMissionData',
+            'ClientReceiveMissionData','ClientValidateMissionData')),
         'WillowGame.MissionTracker': frozenset(('SendMissionData','RemoteUpdateMissionData')),
     }
     dlc=re.compile(r'dlc|compatibility|downloadable|installcontent|title(screen|menu)|press(start|anykey)|postfrontend|frontend(start|loaded)|^start$|^onstart$|^inputkey$',re.I)
     campaign=re.compile(r'playthrough|gamestage|difficult|experiencelevel|overpowerlevel|^level(cap|number)|^current(level|mission)|^numplayers|^mission(level|progress)|savegame(manager|loader)|^missiontracker|^regiongamestage|^load(save|game)',re.I)
     excluded=re.compile(r'license|marketplace|password|token|key(?!$)|privilege|entitlement|ownership|auth|purchase|account|^WPS_|^PROPERTY_',re.I)
 
-    def __init__(self,path,sdk,guest=False):
+    def __init__(self,path,sdk,guest=False,listen=False):
+        if listen and not guest:raise ValueError('Listen sampling requires guest observation')
         self.path=Path(path)
         self.guest=guest
+        self.listen=listen
         self.guest_counts={}
+        self.guest_checks={}
+        self.host_counts={}
+        self.unknown_counts={}
+        self.host_checks={}
+        self.unknown_checks={}
+        self.character_last=None
+        self.character_deadline=0
+        self.character_samples=0
         self.sdk=sdk
         self.start=time.monotonic()
         self.routes=set()
@@ -101,15 +228,88 @@ class InitWatch:
         self.checked=set()
         self.log(begin=True)
 
+    def listen_role(self,obj):
+        # Resolve the current actors anew. Never keep a controller across travel,
+        # consult RPC parameters or assume that a non-local call is from the peer.
+        try:
+            if str(obj.Class.Name)!='WillowPlayerController':return 'unknown'
+            engine=self.sdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
+            world=obj.WorldInfo
+            host=iw_listen_host(world,engine)
+            if host is not None and host==obj:return 'host'
+            pri=iw_remote_pri(world,engine,listen=True)
+            if pri is not None and pri.Owner==obj:return 'guest'
+        except Exception:
+            pass
+        return 'unknown'
+
+    def listen_summary(self,world):
+        if not self.listen:return {}
+        level=iw_route(world).split('.')[0].lower()
+        if level not in ('menumap','glacial_p','interlude_p','southernshelf_p','sanctuary_p'):
+            level='other'
+        return dict(listen_world=level,host_events=self.host_counts,host_checks=self.host_checks,
+                    unknown_events=self.unknown_counts,unknown_checks=self.unknown_checks)
+
     def guest_observer(self,name):
         def after(_obj,_args,_ret,_func):
             try:
-                n=self.guest_counts.get(name,0)+1
-                self.guest_counts[name]=n
-                if n==1:self.log(guest_event=name)
+                role=self.listen_role(_obj) if self.listen else 'guest'
+                if role=='host':counts,checks=self.host_counts,self.host_checks
+                elif role=='unknown':counts,checks=self.unknown_counts,self.unknown_checks
+                else:counts,checks=self.guest_counts,self.guest_checks
+                n=counts.get(name,0)+1
+                counts[name]=n
+                if n==1:self.log(**{role+'_event':name})
+                # Count only actual Boolean returns. Never invoke the check ourselves.
+                if name in ('CanSaveGame','DoReceivedSaveGameValuesMatchExpected'):
+                    results=checks.setdefault(name,dict(yes=0,no=0,unknown=0))
+                    key='yes' if _ret is True else 'no' if _ret is False else 'unknown'
+                    results[key]+=1
             except Exception:
                 pass
         return after
+
+    def guest_boundary(self,phase,world,engine):
+        # Bound counters to the connection, including any calls within Logout.
+        if not self.guest or phase not in ('prelogin','after_logout'):return
+        if self.listen:
+            if iw_listen_host(world,engine) is None or world.Game.NumPlayers!=1:return
+        elif int(world.NetMode)!=1 or len(engine.GamePlayers)!=0 or world.Game.MaxPlayers!=1:
+            return
+        self.log(guest_boundary=phase,observed_events=self.guest_counts,
+                 server_checks=self.guest_checks,players=int(world.Game.NumPlayers),
+                 **iw_start_pair(world),**self.listen_summary(world))
+
+    def before_logout(self,world,engine):
+        # A timer can miss the end of the session. Read replicated fields only
+        # while the player is still present, without calling into the controller.
+        if not self.guest:return
+        pri=iw_remote_pri(world,engine,self.listen)
+        if pri is None:return
+        self.log(before_logout=dict(loaded=iw_scalar(iw_get(pri,'bSaveGameLoaded')),
+                                    saving=iw_scalar(iw_get(pri,'bIsSaving')),
+                                    pri_level=iw_scalar(iw_get(pri,'ExpLevel'))),
+                 observed_events=self.guest_counts,server_checks=self.guest_checks,
+                 **self.listen_summary(world))
+
+    def character_tick(self,world,engine):
+        if (not self.guest or self.character_samples>=70
+                or world.Game.NumPlayers!=(2 if self.listen else 1)):return
+        now=time.monotonic()
+        if now<self.character_deadline:return
+        self.character_deadline=now+(2 if self.character_samples<15 else 15)
+        self.character_samples+=1
+        try:
+            row=iw_character(world,engine,self.listen)
+            if row is not None:
+                summary=self.listen_summary(world)
+                status=(row,dict(self.guest_counts),summary.get('listen_world'))
+                if self.character_last!=status or self.character_samples in (5,10,15,17,21,25):
+                    self.log(character=row,observed_events=status[1],**summary)
+                    self.character_last=status
+        except Exception as exc:
+            self.log(character_error=type(exc).__name__)
 
     def watch_guest(self,cls,name,path):
         if not self.guest or name not in self.guest_events.get(cls,()):return
@@ -164,6 +364,9 @@ class InitWatch:
         properties=[]
         for name in names:
             if self.excluded.search(name) or not (self.dlc.search(name) or self.campaign.search(name)
+                    or name in ('StartGameState','UpdateStartGameState','ClientsShouldSeeLobby',
+                                'ClientPublishCachedSaveGameToPRI','PlayerOpenedCharacterSelect',
+                                'PlayerSelectedCharacter','PlayerReceivedPawn','BeginStartGame','EndStartGame')
                     or (self.guest and name in self.guest_events.get(cls,()))
                     or re.search('savegame|savedgame|missiondata|regionstage|globalinstance|missiontracker|worlddata|savefile|loadplayer',name,re.I)
                     or cls.endswith(('SaveGameManager','MissionTracker')) and re.search('Load|Mission|Sav|Init|Region',name)):
@@ -177,6 +380,9 @@ class InitWatch:
             if not re.fullmatch(r'(?:Engine|WillowGame|GearboxFramework)\.\w+:\w+',path):
                 path=cls+':'+name
             methods[name]=iw_params(fn)
+            if name in ('UpdateStartGameState','ClientPublishCachedSaveGameToPRI','ClientsShouldSeeLobby'):
+                self.log(start_method=path,params=iw_params(fn),
+                         flags=iw_get(fn,'FunctionFlags') if type(iw_get(fn,'FunctionFlags')) is int else None)
             self.watch_guest(cls,name,path)
             if name in ('InitializeWorldMissionState','SetCurrentPlaythrough','SetPlaythroughOverride',
                         'GetAllMissions','SetActiveMission','RefreshDLC','GetCachedPlayerSaveGame'):
@@ -228,7 +434,7 @@ class InitWatch:
         pkg=iw_route(world).split('.')[0].lower()
         gri=iw_get(world,'GRI')
         tracker=iw_get(gri,'MissionTracker')
-        if tracker is not None and pkg in ('menumap','glacial_p') and pkg not in self.checked and world.TimeSeconds>1.5:
+        if tracker is not None and pkg in ('menumap','glacial_p','interlude_p') and pkg not in self.checked and world.TimeSeconds>1.5:
             self.checked.add(pkg)
             names=[k for k in iw_names(tracker) if re.search('mission|objective',k,re.I)
                    and not callable(iw_get(tracker,k))]
@@ -246,7 +452,7 @@ class InitWatch:
                         if route:self.watch(route)
                 except Exception:pass
         live=None
-        if tracker is not None and pkg=='glacial_p' and world.TimeSeconds>2 and not len(engine.GamePlayers):
+        if tracker is not None and pkg in ('glacial_p','interlude_p') and world.TimeSeconds>2 and not len(engine.GamePlayers):
             live=dict(active_mission=iw_call(tracker,'GetActiveMission') is not None,
                       playback=iw_scalar(iw_call(gri,'GetCurrPlaythrough')),
                       has_compatibility=iw_scalar(iw_call(engine.DLCManager,'HasCompatibilityData')),
@@ -254,11 +460,11 @@ class InitWatch:
             for field in ('MissionData','MissionList','Missions','ActiveMissions','MissionStates','MissionStatusData','WorldMissionData'):
                 try:live[field]=len(getattr(tracker,field))
                 except Exception:pass
-        row=dict(world=pkg if pkg in ('menumap','glacial_p') else 'other',
+        row=dict(world=pkg if pkg in ('menumap','glacial_p','interlude_p') else 'other',
                  live=live,
                  tracker=iw_get(iw_get(world,'GRI'),'MissionTracker') is not None,
                  net=int(world.NetMode),players=int(world.Game.NumPlayers),
-                 campaign=values,**self.bits())
+                 campaign=values,**iw_start_pair(world),**self.bits())
         if row!=self.prev:
             self.prev=row
             self.log(**row)

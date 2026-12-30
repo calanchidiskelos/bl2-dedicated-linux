@@ -35,6 +35,21 @@ class CampaignReadiness(unittest.TestCase):
         self.rows[-1]['count']=1
         self.assertFalse(self.ready())
 
+    def test_interlude_requires_matching_world_content_and_observer(self):
+        def check():
+            return campaign_ready([self.world],[self.content],self.rows,16,'Interlude_P')
+        self.assertFalse(check())
+        self.world['world']='Interlude_P'
+        self.assertFalse(check())
+        self.content['world']='interlude_p'
+        self.assertFalse(check())
+        self.rows[0]['world']='interlude_p'
+        self.assertTrue(check())
+        self.assertFalse(self.ready())
+        self.assertFalse(campaign_ready([self.world],[self.content],self.rows,16,'Unknown_P'))
+        self.world['local']=1
+        self.assertFalse(check())
+
     def test_reject_partial_or_pending_install(self):
         for k,v in dict(InstalledContent=2,RejectedContent=1,ContentPackages=20,NamedDLCCompatibilityBundles=20,
                         bDlcOfferEnumInstallPending=True,bDlcEnumOutstanding=True).items():

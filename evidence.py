@@ -82,23 +82,25 @@ def content_enumerated(rows):
     return False
 
 
-def campaign_ready(world,content,startup,expected):
+def campaign_ready(world,content,startup,expected,target='Glacial_P'):
     """Require independent, matching evidence from the current isolated run."""
     if type(expected) is not int or not 1<=expected<=128:return False
+    if target not in ('Glacial_P','Interlude_P'):return False
+    target=target.lower()
     try:
         w=world[-1]
-        if (w['world'].lower()!='glacial_p' or w['game']!='WillowCoopGameInfo'
+        if (w['world'].lower()!=target or w['game']!='WillowCoopGameInfo'
                 or any(type(w[k]) is not int or w[k]!=v for k,v in
                        dict(net=1,local=0,limit=1,players=0,identities=0,loading=0).items())
                 or not w['streaming']>0):return False
         d=next(x for x in reversed(content) if 'world' in x)
-        if (d['world']!='glacial_p' or d['local']!=0 or d['net']!=1
+        if (d['world']!=target or d['local']!=0 or d['net']!=1
                 or d['InstalledContent']!=36 or d['RejectedContent']!=0
                 or d['NamedDLCCompatibilityBundles']!=21 or d['ContentPackages']!=21
                 or d['bDlcEnumOutstanding'] is not False or d['bDlcOfferEnumInstallPending'] is not False):
             return False
         live=next(x for x in reversed(startup) if 'world' in x)
-        if (live['world']!='glacial_p' or live['net']!=1 or live['local']!=0 or live['players']!=0
+        if (live['world']!=target or live['net']!=1 or live['local']!=0 or live['players']!=0
                 or live['live']['has_compatibility'] is not True or live['live']['needs_pack'] is not False
                 or live['live']['playback']!=2
                 or live['campaign']['WillowGame.WillowGameReplicationInfo']['OverpowerLevelModifier']!=0):
@@ -115,6 +117,50 @@ def campaign_ready(world,content,startup,expected):
                    ('WillowGame.WillowPlayerController','WillowGame.WillowPlayerPawn'))
     except (AttributeError,IndexError,KeyError,StopIteration,TypeError):
         return False
+
+
+def publication_evidence(rows):
+    """Report the first remote join only. A sent request alone is insufficient."""
+    applications={'ApplyPlayerSaveGameData':'applied_player',
+                  'ApplyWeaponSaveGameData':'applied_weapon',
+                  'ApplyInventorySaveGameData':'applied_inventory'}
+    result=dict(nested_publish=False,update_received=False,level=None,
+                applied_player=False,applied_weapon=False,applied_inventory=False)
+    phase='login'
+    for row in rows:
+        if not isinstance(row,dict):break
+        method=row.get('join_event')
+        if not method:continue
+        when=row.get('phase')
+        if method in ('Logout','PlayerRemoved'):break
+        if phase=='login':
+            if (method=='PostLogin' and when=='post' and row.get('players')==1
+                    and row.get('gri_state')==2):
+                phase='wait'
+            continue
+        if row.get('players')!=1 or method=='PostLogin':break
+        if method=='WaitForGRI':
+            if phase=='wait' and when=='pre':
+                phase='inside'
+            elif phase=='published' and when=='post':
+                phase='reply'
+            else:break
+        elif method=='ClientPublishCachedSaveGameToPRI' and when=='pre':
+            stack=row.get('nested')
+            if (phase!='inside' or not isinstance(stack,list) or stack[-1:]!=['WaitForGRI']
+                    or row.get('gri_state')!=2):break
+            result['nested_publish']=True
+            phase='published'
+        elif method=='ServerUpdatePRIWithSaveGame' and when=='post':
+            level=row.get('pri_level')
+            if phase!='reply' or type(level) is not int or level<=0:break
+            result.update(update_received=True,level=level)
+            phase='apply'
+        elif (phase=='apply' and when=='post' and method in applications
+                and row.get('loaded') is True and row.get('pawn') is True
+                and row.get('pri_level')==result['level']):
+            result[applications[method]]=True
+    return result
 
 
 def exit_status(result, guest_required):

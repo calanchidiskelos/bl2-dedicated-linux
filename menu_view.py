@@ -8,8 +8,11 @@ from PIL import Image
 
 class MenuView:
     def __init__(self):
+        self.listen=os.environ.get('BL2_LISTEN_GUEST')=='1'
         if (os.environ.get('BL2_LAB_MENU')!='1' or os.environ.get('DISPLAY')!=':71'
-                or Path('/run/bl2-peer').exists()):
+                or Path('/run/bl2-peer').exists()!=self.listen
+                or self.listen and (os.environ.get('BL2_PRIVATE_BROADCAST')!='1'
+                    or not Path('/run/bl2-seed').is_dir())):
             raise RuntimeError('menu display is not private')
         self.root=Path('/run/bl2-view')
         self.last=None
@@ -57,7 +60,11 @@ class MenuView:
         try:
             cmd=pending.read_text().strip()
             pending.unlink()
-            if self.actions>=30 or cmd not in ('snap','enter','escape'):
+            keys={'enter':'Return','escape':'Escape'}
+            normal=getattr(self,'listen',False)
+            if normal:
+                keys.update(up='Up',down='Down',left='Left',right='Right')
+            if self.actions>=(100 if normal else 30) or (cmd!='snap' and cmd not in keys):
                 return
             self.actions+=1
             win=self.game()
@@ -68,7 +75,7 @@ class MenuView:
                 self.snapshot(win,self.actions)
             elif self.last==win and self.game()==win:
                 self.last=None
-                self.xdo('key','--delay','150','Return' if cmd=='enter' else 'Escape')
+                self.xdo('key','--delay','150',keys[cmd])
             else:
                 emit(view='inspect_first')
                 return
