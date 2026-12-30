@@ -132,7 +132,8 @@ def run(emit,watch=False):
                 if guest and announced:
                     from threading import Thread
                     from lan_peer import listen
-                    link=Thread(target=listen,args=(deadline,emit,discovery),daemon=True)
+                    broadcast=os.environ.get('BL2_PRIVATE_BROADCAST')=='1'
+                    link=Thread(target=listen,args=(deadline,emit,discovery,broadcast),daemon=True)
                     link.start()
             if guest and t>160 and link is None:break
             if link is not None and not link.is_alive():

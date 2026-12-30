@@ -12,6 +12,12 @@ mode,outer=sys.argv[1:]
 need(mode in observe.declarations(),'unknown experiment')
 need(str(os.stat('/proc/self/ns/net').st_ino)!=outer,'shared network')
 need([x[1] for x in socket.if_nameindex()]==['lo'],'non-local interface')
+if os.environ.get('BL2_PRIVATE_BROADCAST')=='1':
+    status=dict(line.split(':',1) for line in Path('/proc/self/status').read_text().splitlines() if ':' in line)
+    need(all(int(status[k],16)==0 for k in ('CapAmb','CapPrm','CapEff','CapBnd','CapInh'))
+         and int(status['NoNewPrivs'])==1 and os.getuid()==1000,'Unexpected process privileges')
+    need('255.255.255.255' in Path('/proc/net/fib_trie').read_text(),'Missing private broadcast')
+    emit(private_broadcast=True,capabilities=0,network='lo')
 need(socket.gethostname()=='localhost' and Path.home()==Path('/home/bl2'),'unisolated')
 wd=Path('/game/Binaries/Win32')
 need(list(Path('/home').iterdir())==[Path.home()], 'unexpected home directory')

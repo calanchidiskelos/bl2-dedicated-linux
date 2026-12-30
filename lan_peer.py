@@ -31,7 +31,7 @@ def frames(buf, discovery=False):
         yield (channel, packet) if discovery else packet
 
 
-def serve(listener, deadline, emit, discovery=False):
+def serve(listener, deadline, emit, discovery=False, broadcast=False):
     """Bounded test, no client addresses or packet contents logged."""
     with selectors.DefaultSelector() as selector:
         selector.register(listener, selectors.EVENT_READ)
@@ -44,14 +44,14 @@ def serve(listener, deadline, emit, discovery=False):
                 if uid != os.getuid():
                     continue
                 try:
-                    play(conn, deadline, emit, discovery)
+                    play(conn, deadline, emit, discovery, broadcast)
                 except (ValueError, OSError) as exc:
                     emit(link='error',kind=type(exc).__name__)
                 # A single session per test, no replacement clients.
                 return
 
 
-def play(conn, deadline, emit, discovery=False):
+def play(conn, deadline, emit, discovery=False, broadcast=False):
     with ExitStack() as stack, selectors.DefaultSelector() as selector:
         endpoints = {0: GAME}
         if discovery:
@@ -63,6 +63,18 @@ def play(conn, deadline, emit, discovery=False):
             sock.settimeout(1)
             ports[channel] = sock
             selector.register(sock, selectors.EVENT_READ, channel)
+        if broadcast:
+            if not discovery:
+                raise ValueError('Broadcast requires discovery')
+            # Keep the query unicast to BL2. Collect replies on the beacon
+            # port as well as replies to the originating ephemeral port.
+            for dest in ('255.255.255.255','127.255.255.255'):
+                receiver = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                receiver.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                receiver.bind((dest,SEARCH[1]))
+                receiver.settimeout(1)
+                selector.register(receiver,selectors.EVENT_READ,LAN)
+            emit(search_broadcast=True)
         conn.settimeout(2)
         conn.sendall(READY_LAN if discovery else READY)
         emit(link="connected", discovery=discovery)
@@ -89,7 +101,13 @@ def play(conn, deadline, emit, discovery=False):
                                 report = 0
                     else:
                         channel = key.data
-                        reply = key.fileobj.recv(MAX_PACKET+1)
+                        reply, sender = key.fileobj.recvfrom(MAX_PACKET+1)
+                        if sender!=endpoints[channel]:
+                            continue
+                        if channel and not 0 < counts['to_search'] - counts['from_search']:
+                            continue
+                        if channel:
+                            emit(search_reply='unicast' if key.fileobj is ports[LAN] else 'broadcast')
                         if not 0 < len(reply) <= MAX_PACKET:
                             raise ValueError("Unexpected packet size")
                         conn.sendall((channel | len(reply)).to_bytes(2,"big")+reply)
@@ -104,7 +122,7 @@ def play(conn, deadline, emit, discovery=False):
             emit(link="closed",**counts)
 
 
-def listen(deadline, emit, discovery=False):
+def listen(deadline, emit, discovery=False, broadcast=False):
     if ([v for k,v in socket.if_nameindex()]!=['lo'] or os.getuid()!=1000
             or ENDPOINT.parent.stat().st_uid != os.getuid()
             or stat.S_IMODE(ENDPOINT.parent.stat().st_mode) != 0o700):
@@ -114,6 +132,6 @@ def listen(deadline, emit, discovery=False):
         try:
             listener.listen(1)
             emit(link='ready',destination='private-bl2',discovery=discovery)
-            serve(listener,deadline,emit,discovery)
+            serve(listener,deadline,emit,discovery,broadcast)
         finally:
             ENDPOINT.unlink(missing_ok=True)

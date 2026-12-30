@@ -2,7 +2,7 @@
 
 Laboratorio sperimentale per verificare se la versione Windows di Borderlands 2 può ospitare un client originale su Ubuntu, senza GPU dedicata e senza giocatore locale. Il progetto usa Steam e Proton. Lo sviluppo di un eseguibile Linux nativo è fuori dalla prova iniziale.
 
-**Mappa avviata senza giocatore locale.** Il passaggio dal menu a Windshear Waste con `ServerTravel` ha avviato `Glacial_P` con `NetMode=1`, zero giocatori locali e limite di un ospite. Il laboratorio funziona separatamente da [BL2 Mod Server](https://github.com/calanchidiskelos/bl2-mod). Una prova con il client originale è necessaria per verificare l’ingresso e il gioco effettivo.
+**Sessione visibile dal client Windows, ingresso ancora bloccato.** Il passaggio dal menu a Windshear Waste con `ServerTravel` ha avviato `Glacial_P` con `NetMode=1`, zero giocatori locali e limite di un ospite. Il client originale ha trovato la partita LAN con 0/1 giocatori, poi ha visualizzato `dlgDlcCompatMismatch` al tentativo di ingresso. Il laboratorio funziona separatamente da [BL2 Mod Server](https://github.com/calanchidiskelos/bl2-mod).
 
 ## Prime osservazioni
 
@@ -73,6 +73,48 @@ Per un solo PC autorizzato aggiungere `--guest` al comando precedente. Il labora
 4. Dopo «Canale pronto» selezionare LAN in Opzioni di rete e avviare Trova partite. Lo script ascolta temporaneamente su tutte le interfacce IPv4 alla porta UDP 14001. Accetta solo il primo broadcast locale con porta sorgente attribuita a BL2, chiude l'ascolto e restituisce l'eventuale risposta sul loopback. Il gioco usa un canale separato su `127.0.0.1:7777`. Ctrl+C termina il collegamento.
 
 La modalità LAN usa `BL2LAN01`. Il bit alto dell'intestazione di due byte distingue la ricerca dal gioco. I datagrammi originali transitano invariati verso due sole destinazioni fisse nel loopback del laboratorio. I contatori `to_search` e `from_search` misurano il primo tratto, `to_game` e `from_game` misurano il secondo. Non si ricostruiscono annunci né si salvano pacchetti. La riconsegna del broadcast locale, la risposta del motore e la selezione della partita vanno verificate sul sistema reale. Il tunnel è temporaneo e non misura le prestazioni di una LAN diretta.
+
+### Ritorno in broadcast
+
+Nella prima prova dal menu il PC ha aperto la porta 14001. Dopo l'aggiornamento della lista una richiesta è arrivata al laboratorio e nessuna risposta è tornata sul canale. La sessione era attiva e la porta di ricerca è rimasta osservabile per 220,9 secondi. Il primo spazio di rete restituiva `ENETUNREACH` per il broadcast limitato. Questo risultato da solo non identifica la causa del mancato ingresso.
+
+La variante per ricevere anche le eventuali risposte in broadcast usa
+
+```bash
+python3 -B -I lab.py ../phase2b steam-travel --map Glacial_P --discover --broadcast --guest
+```
+
+`broadcast.py` crea all'interno di Bubblewrap un secondo spazio utente e di rete effimero con il solo loopback. Controlla gli identificativi degli spazi, la mappatura dell'utente e l'assenza di rotte IPv4. Abilita il loopback interno e aggiunge solo in questo spazio la destinazione broadcast `255.255.255.255/32` su `lo`. Prima di avviare D-Bus, Steam e il gioco azzera le capacità Linux e verifica che siano a zero. Non servono privilegi amministrativi sulla VPS. Lo script si interrompe se i controlli falliscono. Richiede `unshare`, `ip` e `setpriv` nel sistema del laboratorio.
+
+La richiesta del PC va sempre a `127.0.0.1:14001`. Il canale accetta solo risposte del gioco su quella porta, al massimo una per richiesta. Il campo `search_reply` distingue il ritorno diretto da quello in broadcast. Il test locale con due datagrammi sintetici ha verificato la separazione fra le due porte e il ritorno in broadcast senza avviare il gioco.
+
+### Risultato sul client Windows originale
+
+Il PC ha avviato il gioco normalmente con Steam e ha eseguito la ricerca LAN dopo l'inizializzazione di SHiFT. Con `--discover --broadcast --guest` una richiesta autentica ha raggiunto il server e una risposta in **broadcast** del gioco è tornata al PC. Il menu ha mostrato una partita con 0/1 giocatori. La selezione della partita ha prodotto 5 datagrammi verso BL2 e 7 nel verso opposto. La sonda non ha osservato `PreLogin`, `Login` o `PostLogin`. Il gioco ha segnalato una versione della patch diversa. La sessione si è chiusa con `dedicated=true`, `lan_ready=true`, `one_peer=false` e codice di prova 5. Steam è uscito con codice 0.
+
+Il messaggio italiano corrisponde a `dlgDlcCompatMismatch` nel file di localizzazione del gioco. Il messaggio generico di versione LAN ha un identificatore distinto. Il confronto SHA-256 dell'eseguibile è riuscito. Anche l'insieme ordinato delle impronte di 21 file `DLC/*/Compat/contver.bin` e 21 file `DLC/*/Compat/Config/WillowDlc.ini` coincide. Il controllo riguarda questi metadati e non verifica i contenuti completi o lo stato dei pacchetti in memoria. Il server Steam è offline nel laboratorio. Non si modificano gli identificativi di compatibilità, le licenze o i controlli di versione.
+
+### Verifica della compatibilità dei contenuti
+
+Con `--discover` la sonda legge due campioni dalle proprietà esposte dall'SDK. Il primo precede la creazione della sessione e il secondo segue l'attivazione, se il motore la conferma in tempo. I campioni restano nel laboratorio. Per ottenere un confronto ripetibile del solo sottoinsieme esaminato sul PC, con il gioco aperto, si può usare in PowerShell
+
+```powershell
+$exe = (Get-Process Borderlands2).Path
+$root = Split-Path (Split-Path (Split-Path $exe -Parent) -Parent) -Parent
+$dlc = Join-Path $root 'DLC'
+$files = Get-ChildItem "$dlc\*\Compat\contver.bin","$dlc\*\Compat\Config\WillowDlc.ini" -File
+$hashes = @($files | Get-FileHash -Algorithm SHA256 | Select-Object -ExpandProperty Hash | Sort-Object)
+$hashes.Count
+$sha = [Security.Cryptography.SHA256]::Create()
+try {
+    $bytes = [Text.Encoding]::ASCII.GetBytes(($hashes -join ''))
+    [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')
+} finally { $sha.Dispose() }
+```
+
+Il laboratorio ha rilevato 42 file e impronta aggregata `3562E26C923E6F0D362409EA7EB194009ED805C2D9326226C15214FB9CC04944`. Il confronto riguarda l'insieme dei contenuti di questi file, indipendentemente dal percorso. Il codice non esamina le licenze né i salvataggi.
+
+Nella prova dedicata senza ospite a 2,2 e 27,1 secondi di gioco erano presenti sia il gestore dei contenuti sia l'enumeratore. Il secondo campione mostrava la sessione LAN attiva. In entrambi i campioni `DLCBundles`, `NamedDLCCompatibilityBundles`, `AllContent`, `InstalledContent` e `RejectedContent` erano vuoti. I campi `bCanInstallCompatibilityContent` e `bDlcEnumOutstanding` erano falsi. Questo suggerisce di verificare l'inizializzazione ordinaria dei contenuti nel percorso dedicato. Il nesso causale con l'errore del client richiede ancora una prova.
 
 ## Prova storica con indirizzo all'avvio
 

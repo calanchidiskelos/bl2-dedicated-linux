@@ -18,6 +18,43 @@ def flags(settings):
              'NumPublicConnections', 'NumPrivateConnections', 'NumOpenPublicConnections')}
 
 
+def describe_content(obj):
+    """Public SDK fields only. Keep collection sizes, never entries or identifiers."""
+    if obj is None:
+        return None
+    fields = {}
+    for name in dir(obj):
+        key = name.lower()
+        if (name.startswith(('_','WPS_','PROPERTY_')) or not name.isidentifier() or len(name)>80
+                or not any(word in key for word in ('dlc','downloadable','compat','content','enumerat','patch'))
+                or any(word in key for word in ('user','license','auth','account','token','key','password'))):
+            continue
+        value = maybe(lambda: getattr(obj,name))
+        if callable(value):
+            if key.startswith(('find','start','enumerate','refresh','scan','get','init','load','read','request','is','can')):
+                fields[name] = {'method':True}
+            continue
+        if type(value) is bool:
+            fields[name] = value
+        elif type(value) is not str and value is not None and maybe(lambda:len(value)) is not None:
+            fields[name] = {'count':len(value)}
+        else:
+            fields[name] = {'present':value is not None}
+    return fields
+
+
+def content_state(sdk, engine, game, current):
+    result = {}
+    for label, obj in [('engine',engine),('game',game),('session',current)]:
+        result[label] = maybe(lambda:describe_content(obj))
+    for cls in ('WillowDownloadableContentManager','DownloadableContentEnumerator'):
+        live = maybe(lambda: [x for x in sdk.find_all(cls)
+                              if not str(x.Name).startswith('Default__')])
+        result[cls] = None if live is None else dict(count=len(live),
+            fields=maybe(lambda:describe_content(live[0])) if live else None)
+    return result
+
+
 class LanSession:
     def __init__(self, sdk, target, logfile):
         self.sdk = sdk
@@ -26,6 +63,7 @@ class LanSession:
         self.attempted = False
         self.last = -100
         self.requested = None
+        self.content_samples = set()
 
     def log(self, **row):
         with self.logfile.open('a', encoding='utf-8') as fp:
@@ -55,13 +93,18 @@ class LanSession:
                 status = 'active' if current is not None else 'absent'
             except Exception as exc:
                 status = type(exc).__name__
+        phase = 'early' if now < 12 else 'late' if now >= 25 else None
+        extra = {}
+        if phase and phase not in self.content_samples:
+            self.content_samples.add(phase)
+            extra['content'] = maybe(lambda:content_state(self.sdk,engine,game,current))
         self.log(t=round(now,1),interface=maybe(lambda:str(interface.Class.Name)),
                  subsystem=maybe(lambda:str(game.OnlineSub.Class.Name)),
                  lan_port=maybe(lambda:int(interface.LanAnnouncePort)), session=key,
                  status=status, flags=flags(current),
                  state=maybe(lambda:int(interface.GetGameState(key))),
                  lan_state=maybe(lambda:int(interface.LanBeaconState)),
-                 settings_type=maybe(lambda:str(current.Class.Name)))
+                 settings_type=maybe(lambda:str(current.Class.Name)),**extra)
         if self.attempted or now<12 or status!='absent':
             return
         self.attempted = True

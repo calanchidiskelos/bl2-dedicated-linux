@@ -41,7 +41,7 @@ class PeerTests(unittest.TestCase):
                 list(lan_peer.frames(bytearray(struct.pack('!H',header)),enabled))
 
 
-def private_test(outer, discovery=False):
+def private_test(outer, discovery=False, broadcast=False):
     if (str(os.stat('/proc/self/ns/net').st_ino)==outer or
             [name for _, name in socket.if_nameindex()]!=['lo']):
         raise SystemExit('Needs its own isolated network')
@@ -50,14 +50,19 @@ def private_test(outer, discovery=False):
         stub.bind(lan_peer.GAME)
         if discovery:
             search.settimeout(8)
-            search.bind(lan_peer.SEARCH)
+            if broadcast:
+                search.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                search.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
+                search.bind(('0.0.0.0',lan_peer.SEARCH[1]))
+            else:
+                search.bind(lan_peer.SEARCH)
         thread=threading.Thread(target=lan_peer.listen,
-                                args=(time.monotonic()+10, lambda **kw:None,discovery),daemon=True)
+                                args=(time.monotonic()+10, lambda **kw:None,discovery,broadcast),daemon=True)
         thread.start()
         if discovery:
             msg, source=search.recvfrom(1024)
             assert msg==b'lab-search'
-            search.sendto(b'lab-found',source)
+            search.sendto(b'lab-found',('255.255.255.255',14001) if broadcast else source)
         request, source=stub.recvfrom(1024)
         assert request==b'lab-check'
         stub.sendto(b'lab-ok', source)
@@ -67,7 +72,7 @@ def private_test(outer, discovery=False):
 
 if __name__=='__main__':
     import sys
-    if len(sys.argv)==3 and sys.argv[1] in ('--isolated','--isolated-lan'):
-        private_test(sys.argv[2],sys.argv[1]=='--isolated-lan')
+    if len(sys.argv)==3 and sys.argv[1] in ('--isolated','--isolated-lan','--isolated-broadcast'):
+        private_test(sys.argv[2],sys.argv[1]!='--isolated',sys.argv[1]=='--isolated-broadcast')
     else:
         unittest.main()

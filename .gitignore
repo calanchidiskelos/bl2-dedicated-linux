@@ -13,7 +13,9 @@
 !/test_evidence.py
 !/test_sensor.py
 !/discovery.py
+!/broadcast.py
 !/test_discovery.py
+!/test_broadcast.py
 !/test_lan_peer.py
 !/lan_peer.py
 !/peer_stdio.py

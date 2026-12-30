@@ -6,7 +6,7 @@ from types import SimpleNamespace as Obj
 import unittest
 from unittest.mock import Mock, call
 
-from discovery import LanSession
+from discovery import LanSession, describe_content
 
 
 EXPECTED = dict(bIsLanMatch=True, bIsDedicated=True, bShouldAdvertise=True,
@@ -197,6 +197,26 @@ class LanSessionTests(unittest.TestCase):
         self.interface.CreateOnlineGame.side_effect = RuntimeError("PRIVATE")
         self.assert_failure("create", "RuntimeError")
         self.interface.CreateOnlineGame.assert_called_once()
+
+    def test_content_counts_only_and_no_function_calls(self):
+        forbidden=Mock()
+        obj=Obj(InstalledDlc=['PRIVATE'], DlcVersion='PRIVATE', bDlcReady=True,
+                DlcUser='PRIVATE', LicenseDlc='PRIVATE', EnumerateContent=forbidden)
+        self.assertEqual(describe_content(obj),dict(InstalledDlc={'count':1},EnumerateContent={'method':True},
+                         DlcVersion={'present':True}, bDlcReady=True))
+        forbidden.assert_not_called()
+
+    def test_observe_only_live_content_objects_twice(self):
+        self.sdk.find_all=Mock(return_value=[Obj(Name='Default__Manager'),
+                                  Obj(Name='Manager_0',DlcPackages=['PRIVATE'])])
+        for t in (3,7,13,28,33):
+            self.observe(t)
+        samples=[row['content'] for row in self.records() if 'content' in row]
+        self.assertEqual(len(samples),2)
+        self.assertEqual(samples[0]['WillowDownloadableContentManager'],
+                         dict(count=1,fields=dict(DlcPackages={'count':1})))
+        self.assertNotIn('PRIVATE',self.log.read_text())
+        self.assertEqual(self.sdk.find_all.call_count,4)
 
 
 if __name__ == "__main__":

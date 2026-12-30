@@ -18,12 +18,14 @@ def main():
     cli.add_argument('--guest',action='store_true',help='Allow one private, timed SSH client only after a dedicated map is confirmed')
     cli.add_argument('--lan-ip',action='store_true',help='Trial using the shipping IP driver in the private LAN only')
     cli.add_argument('--discover',action='store_true',help='Observe session and request an isolated one-slot LAN announcement')
+    cli.add_argument('--broadcast',action='store_true',help='Support limited broadcasts in a new loopback-only network inside the lab')
     cli.add_argument('--map', dest='target', choices=['Interlude_P','Glacial_P','SouthernShelf_P','Sanctuary_P'], default='Interlude_P')
     opt = cli.parse_args()
     steam = opt.mode.startswith('steam-')
     need(not opt.guest or opt.mode=='steam-travel','A private guest requires steam-travel')
     need(not opt.lan_ip or opt.mode=='steam-travel','LAN IP requires steam-travel')
     need(not opt.discover or opt.mode=='steam-travel','LAN discovery requires steam-travel')
+    need(not opt.broadcast or opt.discover,'Private broadcast requires --discover')
     base = opt.installation.resolve(strict=True)
     apps = base/'home/.steam/debian-installation/steamapps'
     game = apps/'common/Borderlands 2'
@@ -84,6 +86,9 @@ def main():
         from platform_lab import with_steam
         env['BL2_LAB_LEVEL']=opt.target
         if opt.discover:env['BL2_DISCOVERY']='1'
+        if opt.broadcast:
+            env['BL2_PRIVATE_BROADCAST']='1'
+            bind(HERE/'broadcast.py','/broadcast.py')
         with_steam(base,apps,HERE,cmd,env,bind,need,opt.mode,opt.lan_ip)
         if opt.guest:
             peer=HERE/'peer-runtime'
@@ -95,9 +100,12 @@ def main():
             bind(HERE/'lan_peer.py','/lan_peer.py')
     for k,v in env.items():cmd.extend(['--setenv',k,v])
     cmd.extend(['--chdir','/home/bl2'])
-    if steam:cmd+=['/usr/bin/dbus-run-session','--']
-    cmd.extend(['/usr/bin/python3','-I','-B','/inside.py',opt.mode,
-                str(os.stat('/proc/self/ns/net').st_ino)])
+    outer=str(os.stat('/proc/self/ns/net').st_ino)
+    if opt.broadcast:
+        cmd.extend(['/usr/bin/python3','-I','-B','/broadcast.py',outer])
+    else:
+        if steam:cmd+=['/usr/bin/dbus-run-session','--']
+        cmd.extend(['/usr/bin/python3','-I','-B','/inside.py',opt.mode,outer])
     print('Steam 49520 build 9218157, verified executable, mode',opt.mode,flush=True)
     run=['/usr/bin/systemd-run','--user','--scope','--unit=bl2-dedicated-lab',
          '--property=CPUQuota='+('200%' if steam else '100%'),'--property=CPUWeight=10','--property=IOWeight=10',
