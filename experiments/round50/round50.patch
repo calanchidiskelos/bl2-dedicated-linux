@@ -16,7 +16,7 @@
 
 
  def gt_station(sdk,gri,key):
-@@ -119,6 +120,13 @@
+@@ -119,6 +120,15 @@
          if type(recover_dust) is not bool or (recover_dust and native_rejoin is not True):
              raise ValueError('Dust recovery requires a native one-guest rejoin')
          self.recover_dust=recover_dust
@@ -24,24 +24,27 @@
 +        # Keep the older, final-map-only recovery unchanged by default.
 +        self.lab_resume=recover_dust and os.environ.get('BL2_LAB_RESUME')=='1'
 +        self.selection_recovery=self.lab_resume and os.environ.get('BL2_SELECTION_RECOVERY')=='1'
++        self.delay_reopen=self.selection_recovery and os.environ.get('BL2_DELAY_REOPEN')=='1'
++        self.early_return=self.delay_reopen and os.environ.get('BL2_EARLY_RETURN')=='1'
 +        self.reload_legs=set()
 +        self.reloading=False
 +        self.manual_legs=set()
          self.recovery=None
          self.recovery_used=False
          self.saw_pawn=False
-@@ -190,7 +198,9 @@
+@@ -190,7 +200,10 @@
                    seamless=iw_scalar(iw_get(world.Game,'bUseSeamlessTravel')),
                    world='interlude_p',empty=self.loader.route,protected=self.protect,reconnect=self.reconnect,
                    round_trip=self.round_trip,lan_ip=self.lan_ip,source_cleanup=self.source_cleanup,
 -                  purge_window=self.purge_window,native_rejoin=self.native_rejoin,recover_dust=self.recover_dust)
 +                  purge_window=self.purge_window,native_rejoin=self.native_rejoin and not self.lab_resume,
 +                  recover_dust=self.recover_dust,
++                  **({'early_return':True} if self.early_return else {}),
 +                  **({'lab_resume':True,'selection_recovery':self.selection_recovery} if self.lab_resume else {}))
 
      def observe_transition(self,world,api):
          # Record phase and dispatch only. Never read a URL, actor list, save
-@@ -283,6 +293,8 @@
+@@ -283,6 +296,8 @@
 
      def poll(self,world,engine,event):
          if self.busy or self.phase=='failed':return
@@ -50,7 +53,7 @@
          if self.recovery is not None:
              self.recovery_event(world,engine,event)
              if self.phase=='failed':return
-@@ -306,8 +318,8 @@
+@@ -306,8 +321,8 @@
 
      def lan_verified(self,world,stage):
          # Inspect the game's original session, without recreating it on arrival.
@@ -61,7 +64,7 @@
          if not (((self.keep_lan and self.loader.route) or recovery)
                  and self.reconnect and world.Game.NumPlayers==0):return False
          info=iw_get(world.Game,'GameInterface') or world.Game.OnlineSub.GameInterface
-@@ -363,7 +375,8 @@
+@@ -363,7 +378,8 @@
          pc=self.guest(world,engine)
          if pc is None or pc.Pawn.Weapon is None or not self.verify(world) or not self.layers_live(world,package):return
          self.stable=True
@@ -71,7 +74,7 @@
          self.enable_return(world,package)
 
      def layers_live(self,world,package):
-@@ -474,10 +487,25 @@
+@@ -474,10 +490,25 @@
          if self.phase=='preparing_departure':
              return self.finish_preparation(world,engine,package)
          if self.phase in ('travelling','settling','reopening','rejoining'):
@@ -99,7 +102,7 @@
              if package==GT_MAPS[self.leg].lower():self.arrive(world,engine,package)
              return
          if package!=GT_MAPS[self.leg-1].lower() or self.phase=='armed':return
-@@ -632,7 +660,7 @@
+@@ -632,28 +663,36 @@
          self.cleanup_requested=True
          world.ForceGarbageCollection(True)
          if self.purge_window:self.purge_requested_at=(time.monotonic(),world.TimeSeconds)
@@ -108,7 +111,15 @@
                    players=0,local=0,purge_age=iw_scalar(iw_get(engine,'TimeSinceLastPendingKillPurge')))
 
      def reopen(self,world,engine,package):
-@@ -644,12 +672,16 @@
+         if package!=GT_MAPS[self.leg].lower() or not lt_empty(world,engine,self.seed,package):
+             return self.stop('not_empty')
+         if self.phase=='reopening':
+-            if time.monotonic()-self.restored<4:return
++            # Keep the LAN closed for 12 additional seconds on automatic legs only.
++            bound=16 if self.delay_reopen and not self.reloading else 4
++            elapsed=time.monotonic()-self.restored
++            if elapsed<bound:return
+             if iw_start_pair(world)!=dict(game_state=2,gri_state=2) or not self.verify(world):
                  return self.stop('selection_lost')
              if self.cleanup and not self.cleanup_requested:return self.stop('cleanup_missing')
              if not self.network_counts(world,'before_reopen'):return self.stop('driver_mismatch')
@@ -128,7 +139,12 @@
                      return self.stop('recovery_order')
                  self.recovery='automatic_wait'
                  self.recovery_clock=world.TimeSeconds
-@@ -668,7 +700,7 @@
+             self.emit('reopen',world=package,players=0,local=0,verified=True,stations=73,missions=287,
++                      selection_wait=round(elapsed,3),
+                       purge_age=iw_scalar(iw_get(engine,'TimeSinceLastPendingKillPurge')))
+             if self.loader.route:self.phase='done'
+             return
+@@ -668,7 +707,7 @@
              world.Game.UpdateStartGameState()
          self.phase='reopening'
          self.restored=time.monotonic()
@@ -137,7 +153,7 @@
          if self.cleanup:self.prepare_empty(world,engine)
 
      def recovery_counts(self):
-@@ -681,13 +713,15 @@
+@@ -681,13 +720,15 @@
      def recovery_event(self,world,engine,event):
          # sensor.py observes the outer PostLogin and both sides of Logout
          # even when ordinary timer samples are throttled. Keep no actor handles.
@@ -156,7 +172,7 @@
          stage='manual' if self.recovery_used else 'automatic'
          watch=self.seed.watch
          if event=='begin/Engine.GameInfo:PreLogin':
-@@ -704,23 +738,33 @@
+@@ -704,23 +745,33 @@
              self.recovery=stage
              return
          if event=='begin/WillowGame.WillowCoopGameInfo:Logout':
@@ -196,7 +212,7 @@
              self.recovery='empty'
              self.logout_at=time.monotonic()
              self.empty_at=None
-@@ -735,19 +779,22 @@
+@@ -735,19 +786,22 @@
          if reason!='second_readback':self.empty_at=None
          if self.recovery_reason!=reason:
              self.recovery_reason=reason
@@ -223,7 +239,7 @@
              return self.recovery_wait(world,'empty_objects')
          if (iw_start_pair(world)!=dict(game_state=4,gri_state=4)
                  or iw_get(world,'bGameEnded') is True or iw_get(world.Game,'bWaitingToStartMatch') is True):
-@@ -755,22 +802,77 @@
+@@ -755,22 +809,77 @@
          if (not self.seed.verified or world.GRI.MissionTracker.bDataValidated is not True
                  or int(world.GRI.GetCurrPlaythrough())!=2):
              return self.recovery_wait(world,'journal')
@@ -305,7 +321,7 @@
 
      def describe(self,world,engine):
          state=dict(world=lt_package(world),players=world.Game.NumPlayers,local=len(engine.GamePlayers),
-@@ -790,13 +892,15 @@
+@@ -790,13 +899,15 @@
          # Keep the engine countdown running. Only shorten it once, after
          # observing the remote selection and rechecking it on the new map.
          if self.shortened:return
@@ -323,7 +339,27 @@
                  if self.eligible_since is None:
                      self.eligible_since=(now,world.TimeSeconds)
                      self.emit('native_countdown',world=package,seconds=round(world.TimeSeconds,3),
-@@ -838,7 +942,7 @@
+@@ -808,12 +919,18 @@
+                 return
+             elapsed=now-self.eligible_since[0]
+             simulated=world.TimeSeconds-self.eligible_since[1]
+-            if min(elapsed,simulated)<GT_REJOIN_WAIT:return
++            # The return experiment moves only the second automatic admission
++            # forward. Keep an independent second check on both clocks.
++            early=(self.early_return and self.leg==2 and package=='interlude_p'
++                   and self.recovery=='automatic' and not self.recovery_used
++                   and not self.reloading and 2 not in self.manual_legs)
++            if min(elapsed,simulated)<(1 if early else GT_REJOIN_WAIT):return
+         self.shortened=True
+         world.Game.SetStartGameTimer(world.Game.CharacterSelectQuickStartTimeInSeconds)
+         if self.round_trip:
+             self.emit('quick_start',world=package,seconds=round(world.TimeSeconds,3),
+                       waited=round(elapsed,3),simulated=round(simulated,3),
++                      **({'minimum':1} if early else {}),
+                       timer=iw_scalar(iw_get(world.Game,'StartGameTimer')))
+
+     def arrive(self,world,engine,package):
+@@ -838,7 +955,7 @@
          if len(requested)!=6 or any(x.LoadedLevel is None or x.bIsVisible is not True for x in requested):return
          if self.phase=='travelling':
              mode=int(gri.GetCurrPlaythrough())
@@ -332,7 +368,7 @@
              if self.reconnect and not lt_empty(world,engine,self.seed,package):return self.stop('early_join')
              if tracker.bDataValidated is False:
                  if mode not in (0,2) or tracker.GetActiveMission() is not None:return self.stop('foreign_journal')
-@@ -850,7 +954,7 @@
+@@ -850,7 +967,7 @@
              if not lt_stations(gri,self.loader.stations,lambda **kw:None,True,self.sdk,True):
                  return self.stop('arrival_stations')
              self.phase='settling'
@@ -341,7 +377,7 @@
              if self.reconnect:self.reopen(world,engine,package)
              return
          if self.phase=='reopening':return self.reopen(world,engine,package)
-@@ -858,12 +962,13 @@
+@@ -858,12 +975,13 @@
              if self.recovery is not None and self.recovery not in ('manual','automatic'):return
              pri=iw_remote_pri(world,engine)
              counts={k:v-self.prior_counts.get(k,0) for k,v in self.seed.watch.guest_counts.items()}
@@ -357,7 +393,7 @@
                      return self.stop('recovery_counts')
              if not all(counts.get(k,0)>0 for k in required):return
          if self.first is not None and time.monotonic()-self.first<4:return
-@@ -880,7 +985,7 @@
+@@ -880,7 +998,7 @@
          if probe is not None:
              probe.last=-100
              probe.ended=False
@@ -379,7 +415,16 @@
              last_seconds = seconds
 --- a/lab.py
 +++ b/lab.py
-@@ -238,7 +238,11 @@
+@@ -167,7 +167,7 @@
+     if opt.via_loader:need((game/'WillowGame/CookedPCConsole/Loader.upk').is_file(),'Missing Loader')
+     if opt.route_check or opt.guest_travel:need((game/'WillowGame/CookedPCConsole/SanctuaryAir_P.upk').is_file(),'Missing SanctuaryAir')
+     need((proton/'bin/wine').is_file() and (base/'os/usr/lib/i386-linux-gnu/ld-linux.so.2').is_file(), 'Missing Proton or i386 runtime')
+-    need(int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text())[1])>=4500*1024, 'Defer while VM memory is low')
++    need(int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text())[1])>=4180*1024, 'Defer while VM memory is low')
+     need((HERE/'inside.py').is_file(), 'Incomplete probe')
+     cmd=['/usr/bin/bwrap','--unshare-all','--die-with-parent','--new-session','--clearenv','--hostname','localhost',
+         '--proc','/proc','--dev','/dev','--tmpfs','/tmp','--tmpfs','/run','--tmpfs','/home','--dir','/home/bl2',
+@@ -238,7 +238,15 @@
                  if opt.cleanup_before_departure:env['BL2_SOURCE_CLEANUP']='1'
                  if opt.travel_purge_window:env['BL2_TRAVEL_PURGE_WINDOW']='1'
                  if opt.native_rejoin:env['BL2_NATIVE_REJOIN']='1'
@@ -388,11 +433,15 @@
 +                    env['BL2_RECOVER_DUST']='1'
 +                    if os.environ.get('BL2_LAB_RESUME')=='1':
 +                        env['BL2_LAB_RESUME']='1'
-+                        if os.environ.get('BL2_SELECTION_RECOVERY')=='1':env['BL2_SELECTION_RECOVERY']='1'
++                        if os.environ.get('BL2_SELECTION_RECOVERY')=='1':
++                            env['BL2_SELECTION_RECOVERY']='1'
++                            if os.environ.get('BL2_DELAY_REOPEN')=='1':
++                                env['BL2_DELAY_REOPEN']='1'
++                                if os.environ.get('BL2_EARLY_RETURN')=='1':env['BL2_EARLY_RETURN']='1'
                  if opt.cleanup_before_rejoin:env['BL2_EMPTY_CLEANUP']='1'
                  if opt.empty_lan_check:env['BL2_EMPTY_LAN_CHECK']='1'
                  if opt.campaign_guest:bind(HERE/'reconnect_evidence.py','/reconnect_evidence.py')
-@@ -286,7 +290,7 @@
+@@ -286,7 +294,7 @@
      print('Steam 49520 build 9218157, verified executable, mode',opt.mode,flush=True)
      # Bound the laboratory separately from the game's network timeouts.
      if opt.listen_guest:duration=2280
@@ -401,12 +450,12 @@
      elif opt.guest:duration=990 if opt.native_rejoin else 860
      elif opt.round_trip:duration=575 if opt.travel_purge_window else 450
      elif opt.listing_only:duration=420
-@@ -294,7 +298,7 @@
+@@ -294,7 +302,7 @@
      else:duration=250 if steam else 145
      run=['/usr/bin/systemd-run','--user','--scope','--unit=bl2-dedicated-lab',
           '--property=CPUQuota='+('200%' if steam else '100%'),'--property=CPUWeight=10','--property=IOWeight=10',
 -         '--property=MemoryMax='+('4096M' if steam else '2048M'),'--property=MemorySwapMax=0','--property=TasksMax=720',
-+         '--property=MemoryMax='+('2816M' if steam else '2048M'),'--property=MemoryHigh=2624M','--property=MemorySwapMax=0','--property=TasksMax=720',
++         '--property=MemoryMax='+('2688M' if steam else '2048M'),'--property=MemoryHigh=2624M','--property=MemorySwapMax=0','--property=TasksMax=720',
           '/usr/bin/timeout','--kill-after=4s',f'{duration}s',*cmd]
      return subprocess.run(run,stdin=subprocess.DEVNULL).returncode
  if __name__=='__main__':
@@ -505,7 +554,7 @@
      cfg,=(apps.parent/'userdata').glob('*/7/remote/sharedconfig.vdf')
      need(re.search(r'"49520"\s*\{[^}]*?"cloudenabled"\s*"0"',cfg.read_text(),re.I),'Cloud must already be off')
 -    need(int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text())[1])>=6400*1024,'Insufficient headroom')
-+    need(int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text())[1])>=4544*1024,'Insufficient headroom')
++    need(int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text())[1])>=4180*1024,'Insufficient headroom')
      for f in ('ssl/certs','ssl/openssl.cnf','ca-certificates','dbus-1','pulse','gtk-3.0','default/locale','mime.types','xdg/xdg-ubuntu','xdg/user-dirs.defaults','xdg/user-dirs.conf'):
          p=Path('/etc',f)
          if p.exists():bind(p.resolve(),p)
@@ -572,7 +621,47 @@
              or not _time(stable.get('seconds')) or not _time(stable.get('wall'))):
          return False
      # Both logs have millisecond resolution. Avoid a rounding error at the boundary.
-@@ -536,7 +536,7 @@
+@@ -363,7 +363,18 @@
+     for key in ('waited', 'simulated', 'timer'):
+         if _time(quick.get(key)):
+             result[key] = quick[key]
+-    if (result['timer'] != 5 or any(result[k] is None or result[k] < 10
++    minimum = 10
++    if 'minimum' in quick:
++        # A manual search can reuse a leg number, but not the shorter wait.
++        config = [r for r in travel if r.get('event') == 'registered']
++        flags = ('early_return', 'lab_resume', 'selection_recovery', 'round_trip')
++        if (leg != 2 or not _counts(quick, minimum=1) or len(config) != 1
++                or config[0].get('empty') is not False or 'error' in config[0]
++                or any(config[0].get(k) is not True for k in flags)
++                or config[0] not in travel[:travel.index(quick)]):
++            return result
++        minimum = 1
++    if (result['timer'] != 5 or any(result[k] is None or result[k] < minimum
+                                      for k in ('waited', 'simulated'))):
+         return result
+     reopen = ready = None
+@@ -377,6 +388,10 @@
+                 return result
+             last_wall = wall
+         if event not in ('reopen', 'selection_ready', 'quick_start'):
++            if (minimum == 1 and not started and event in (
++                    'leaving', 'recovery_wait', 'recovery_ready', 'manual_ready',
++                    'selection_reload', 'selection_fresh', 'selection_restored')):
++                return result
+             if not started and (
+                     event in ('confirmed', 'settled', 'stable', 'failed', 'error') or 'error' in row):
+                 return result
+@@ -402,7 +417,7 @@
+         # written after the timer call, whereas waited is measured before it.
+         elapsed = round(wall - ready['wall'], 3)
+         simulated = round(game - ready['seconds'], 3)
+-        if (min(elapsed, simulated) < 10 or abs(elapsed - quick['waited']) > 0.05
++        if (min(elapsed, simulated) < minimum or abs(elapsed - quick['waited']) > 0.05
+                 or round(abs(simulated - quick['simulated']), 6) > 0.001):
+             return result
+         started = True
+@@ -536,7 +551,7 @@
      incomplete = next(r for r in startup if 'before_logout' in r)
      state = incomplete['before_logout']
      if (state.get('loaded') is not False or state.get('saving') is not False
@@ -581,7 +670,7 @@
          return False
      for key in ('ServerSetItemSaveGameData', 'ServerSetWeaponSaveGameData', 'ServerSetInventorySlotSaveGameData',
                  'ServerSkillSaveGameDataCompleted', 'ApplyMissionSaveGameData', 'FinishSaveGameLoad'):
-@@ -551,7 +551,7 @@
+@@ -551,7 +566,7 @@
      ready = markers[0]
      dust = _ROUTE[-1]
      if (not _counts(ready, leg=2, players=0, local=0, missions=287, stations=73,
@@ -854,7 +943,41 @@
      if normal:return 0 if announced and result['guest_roundtrip'] else 8
 --- a/test_guest_travel.py
 +++ b/test_guest_travel.py
-@@ -312,7 +312,7 @@
+@@ -259,6 +259,33 @@
+         self.t.seed.watch.guest_counts['ApplyPlayerSaveGameData']+=1
+         self.assertEqual(self.t.prior_counts['ApplyPlayerSaveGameData'],1)
+
++    def test_delayed_reopen_only_for_first_arrival(self):
++        self.t.delay_reopen=True
++        self.t.phase='reopening'
++        self.t.restored=200
++        self.t.seed.watch=Obj(guest_counts={})
++        self.game.StartGameState=self.gri.StartGameState=2
++        with patch.object(gt,'lt_empty',return_value=True),patch.object(gt.time,'monotonic',side_effect=[215.99,216,204]):
++            self.t.reopen(self.w,None,'sanctuaryair_p')
++            self.assertEqual(self.t.phase,'reopening')
++            self.t.reopen(self.w,None,'sanctuaryair_p')
++            self.assertEqual(self.t.phase,'rejoining')
++            self.t.reloading=True
++            self.t.phase='reopening'
++            with patch.object(self.t,'check_reloaded') as check:
++                self.t.reopen(self.w,None,'sanctuaryair_p')
++                check.assert_called_once()
++
++    def test_delayed_reopen_validates_campaign_again(self):
++        self.t.delay_reopen=True
++        self.t.phase='reopening'
++        self.t.restored=0
++        self.game.StartGameState=self.gri.StartGameState=2
++        self.t.verify.return_value=False
++        with patch.object(gt,'lt_empty',return_value=True),patch.object(gt.time,'monotonic',return_value=16):
++            self.t.reopen(self.w,None,'sanctuaryair_p')
++        self.assertEqual(self.t.phase,'failed')
++
+     def test_lost_campaign_blocks_reopening(self):
+         self.t.phase='reopening'
+         self.t.restored=0
+@@ -312,7 +339,7 @@
          trial=self.t
          trial.shortened=False
          trial.round_trip=True
@@ -863,7 +986,7 @@
          self.game.CharacterSelectQuickStartTimeInSeconds=5
          self.game.SetStartGameTimer=Mock()
          def check(wall,seconds,player=pri):
-@@ -340,7 +340,7 @@
+@@ -340,7 +367,7 @@
          self.game.CharacterSelectQuickStartTimeInSeconds=5
          self.game.SetStartGameTimer=Mock()
          with patch.object(gt,'gp_timer',return_value=True):
@@ -872,7 +995,7 @@
          self.game.SetStartGameTimer.assert_called_once_with(5)
 
      def test_round_trip_empty_and_connected(self):
-@@ -467,8 +467,8 @@
+@@ -467,8 +494,8 @@
          self.w._path_name=lambda:'Interlude_P.TheWorld'
          self.w.ForceGarbageCollection=Mock()
          self.gri.GetCurrPlaythrough=lambda:2
@@ -883,7 +1006,7 @@
          self.gri.MissionTracker=Obj(GetActiveMission=lambda:None,bDataValidated=False,MissionList=[1]*287)
          def advance():
              self.game.StartGameState+=1
-@@ -722,7 +722,7 @@
+@@ -722,7 +749,7 @@
 
      def test_test_character_only(self):
          character=dict(owner=True,possessed=True,loaded=True,inventory_manager=True,inventory_head=True,
@@ -892,7 +1015,7 @@
          self.assertTrue(gt.gt_ready(character))
          for key in character:self.assertFalse(gt.gt_ready(dict(character,**{key:None})))
          self.assertFalse(gt.gt_ready(dict(character,level=1)))
-@@ -756,7 +756,7 @@
+@@ -756,7 +783,7 @@
          self.t.phase='travelling'
          self.t.layers_requested=False
          self.t.first=None
@@ -901,7 +1024,7 @@
          def land():self.t.arrive(self.w,Obj(GamePlayers=[]),'sanctuaryair_p')
          with patch.object(gt,'lt_stations',return_value=True):
              land()
-@@ -832,7 +832,7 @@
+@@ -832,7 +859,7 @@
          self.pc.TradeManager=None
          self.pc.Pawn=Obj(Class=Obj(Name='WillowPlayerPawn'),InjuredState=False,GetHealth=lambda:2)
          character=dict(owner=True,possessed=True,loaded=True,inventory_manager=True,inventory_head=True,
@@ -910,7 +1033,7 @@
          with patch.object(gt,'iw_remote_pri',return_value=pri),patch.object(gt,'iw_character',return_value=character):
              self.assertIs(self.t.guest(self.w,None),self.pc)
              for obj,name,bad in ((self.pc,'bReturningToMenu',True),(self.pc,'TradeManager',object()),
-@@ -919,7 +919,7 @@
+@@ -919,7 +946,7 @@
          self.watch.admission+=1
          self.poll(1,'begin/Engine.GameInfo:PreLogin')
          self.pc=Obj(WorldInfo=self.w,Pawn=None,bReturningToMenu=False)
@@ -919,7 +1042,7 @@
          self.pc.PlayerReplicationInfo=self.pri
          self.w.GRI.PRIArray=[self.pri]
          self.w.Game.NumPlayers=1
-@@ -954,10 +954,10 @@
+@@ -954,10 +981,10 @@
          self.ready()
          self.assertEqual(self.rows[-1],dict(event='recovery_ready',leg=2,world='interlude_p',
              seconds=round(self.w.TimeSeconds,3),verified=True,local=0,players=0,missions=287,
@@ -932,7 +1055,7 @@
          self.t.guest=Mock(return_value=self.pc)
          self.poll(120)
          for name in gt.GT_TRANSFER:
-@@ -1042,12 +1042,14 @@
+@@ -1042,12 +1069,14 @@
          self.login()
          self.w.Game.NumPlayers=0
          self.w.GRI.PRIArray=[]
@@ -1029,6 +1152,52 @@
                        dict(loaded=False,saving=False,pri_level=1)):
              self.assertFalse(recovered_dust(rows,worlds,startup[:-4]+[dict(startup[-4],before_logout=state)]+startup[-3:]))
          for field in ('ServerSetWeaponSaveGameData','ServerSkillSaveGameDataCompleted'):
+@@ -479,6 +479,45 @@
+                     [dict(reopen, verified=False), retry, quick]):
+             self.assertFalse(_selection_wait(bad, 1)['verified'])
+
++    def test_one_second_return_requires_exact_opt_in_and_two_clocks(self):
++        config = dict(event='registered', leg=1, early_return=True, lab_resume=True,
++                      selection_recovery=True, round_trip=True, empty=False)
++        opened = dict(self.travel[3], leg=2, world=DUST)
++        ready = dict(step('selection_ready', 2, DUST, 22), seconds=9)
++        quick = dict(step('quick_start', 2, DUST, 23), seconds=10, minimum=1,
++                     timer=5, waited=1, simulated=1)
++        rows = [config, opened, ready, quick]
++        def verify(log):
++            return _selection_wait(log, 2)['verified']
++        self.assertTrue(verify(rows))
++        self.assertTrue(verify(rows + [step('leaving', 2, DUST, 25)]))
++        for field in ('early_return', 'lab_resume', 'selection_recovery', 'round_trip', 'empty'):
++            for value in (None, not config[field], int(config[field])):
++                self.assertFalse(verify([dict(config, **{field:value}), *rows[1:]]))
++        self.assertFalse(verify(rows[1:]))
++        self.assertFalse(verify([config, *rows]))
++        self.assertFalse(verify(rows[1:] + [config]))
++        for value in (None, True, 1.0, '1', 0, 10):
++            self.assertFalse(verify(rows[:-1] + [dict(quick, minimum=value)]))
++        standard = quick.copy()
++        del standard['minimum']
++        self.assertFalse(verify(rows[:-1] + [standard]))
++        for change in (dict(wall=22.999), dict(seconds=9.999), dict(waited=.999),
++                       dict(simulated=.999), dict(timer=4), dict(wall=23.1),
++                       dict(seconds=10.01), dict(world=AIR)):
++            self.assertFalse(verify(rows[:-1] + [dict(quick, **change)]))
++        first = [config] + [dict(r, leg=1, world=AIR) for r in rows[1:]]
++        self.assertFalse(_selection_wait(first, 1)['verified'])
++        for event in ('leaving', 'recovery_ready', 'selection_reload', 'selection_fresh',
++                      'selection_restored', 'manual_ready'):
++            marker = step(event, 2, DUST, 20)
++            self.assertFalse(verify([config, opened, marker, ready, quick]))
++            self.assertTrue(verify([config, opened, dict(marker, leg=1), ready, quick]))
++        # A regular manual selection still uses the original ten seconds.
++        manual = [config, opened, step('manual_ready', 2, DUST, 20), ready]
++        self.assertFalse(verify(manual + [standard]))
++        self.assertTrue(verify(manual + [dict(standard, waited=10, simulated=10, wall=32, seconds=19)]))
++
+     def test_roundtrip_reports_partial_without_reusing_first_stable(self):
+         rows, worlds = self.roundtrip()
+         for travel in (self.stable, rows[:-4], rows[:-4] + [dict(event='failed', leg=2)]):
 --- a/test_reconnect_peer.py
 +++ b/test_reconnect_peer.py
 @@ -17,7 +17,7 @@
@@ -1231,7 +1400,7 @@
 +        self.w.ServerTravel.assert_called_once()
 --- /dev/null
 +++ b/test_round50_resume.py
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,267 @@
 +"""Synthetic one-slot world and fresh character transfers. No BL2 or network."""
 +import os
 +from types import SimpleNamespace as Obj
@@ -1411,6 +1580,51 @@
 +        self.assertEqual(self.t.phase,'rejoining')
 +        f.poll(2)
 +        self.assertEqual(self.t.phase,'failed')
++
++    def test_early_return_checks_both_clocks_and_revalidates(self):
++        f,t,w=self.f,self.t,self.w
++        t.selection_recovery=t.delay_reopen=t.early_return=True
++        w.Game.CharacterSelectQuickStartTimeInSeconds=5
++        w.Game.StartGameTimer=110
++        f.login()
++        with patch.object(gt,'gp_timer',return_value=True) as ready:
++            f.poll()
++            f.now+=2
++            f.poll(.5)
++            w.Game.SetStartGameTimer.assert_not_called()
++            ready.return_value=False
++            f.poll(1)
++            ready.return_value=True
++            f.poll()
++            f.poll(.75)
++            w.Game.SetStartGameTimer.assert_not_called()
++            f.poll(.25)
++            f.poll(5)
++            w.Game.SetStartGameTimer.assert_called_once_with(5)
++            self.assertEqual([r['minimum'] for r in f.rows if r['event']=='quick_start'],[1])
++
++    def test_early_return_keeps_outbound_and_manual_delay(self):
++        f,t,w=self.f,self.t,self.w
++        t.selection_recovery=t.delay_reopen=t.early_return=True
++        w.Game.CharacterSelectQuickStartTimeInSeconds=5
++        w.Game.StartGameTimer=110
++        f.login()
++        with patch.object(gt,'gp_timer',return_value=True):
++            for leg,stage,manual in [(1,'automatic',False),(2,'manual',True),(2,'automatic',True)]:
++                t.leg,t.recovery,t.recovery_used=leg,stage,manual
++                t.eligible_since=None
++                t.shortened=False
++                w.Game.SetStartGameTimer.reset_mock()
++                def select(delta):
++                    w.TimeSeconds+=delta
++                    f.now+=delta
++                    t.selection(w,gt.GT_MAPS[leg].lower(),f.pri,{})
++                select(0)
++                select(9)
++                w.Game.SetStartGameTimer.assert_not_called()
++                select(1)
++                w.Game.SetStartGameTimer.assert_called_once_with(5)
++                self.assertNotIn('minimum',f.rows[-1])
 +
 +    def test_shortcut_only_for_automatic_admission_after_ten_seconds(self):
 +        f,t,w=self.f,self.t,self.w

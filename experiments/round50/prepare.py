@@ -10,9 +10,9 @@ import tempfile
 
 
 HERE = Path(__file__).resolve().parent
-PATCH_SHA256 = "451b869ea49ad8948e9e42f9e9bf0a24a361dd8a5753a305e5502066a47b930e"
+PATCH_SHA256 = "a7b26e092dc1bf1b89fb0df778e59d809b5f2d0595e40a9294a6c3fc8e731039"
 BASE_SHA256 = "8a7c5c916996ac16a2dd9b38c1274749a0a081805b9eb437151d37c24ac4d53d"
-RESULT_SHA256 = "e13cf81b23b500f9afe9af6ffbe844e2ce00e02f7ea09ade927e691fcd536769"
+RESULT_SHA256 = "ce374b77587d4694620e811d0e4ccfd204187c441f778f0e6509df1ac9d00232"
 INIT_TEST_SHA256 = "c3fb3b9783de9b8ac4597273ed68918fd2bc2f3c27d32e24c374e24c82fa21a5"
 
 # Exact inputs only. Never copy a checkout, previous trial, generated client,

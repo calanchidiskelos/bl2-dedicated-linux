@@ -1,6 +1,6 @@
 # BL2 Dedicated Linux
 
-**Viaggio rapido sperimentale.** Il [secondo client sulla VPS](experiments/round50/README.md) ha completato The Dust → Sanctuary → The Dust con Gaige al livello 50 e lo stesso processo dedicato. È servita una nuova ricerca LAN a ogni destinazione. Il recupero ripristina la selezione del personaggio a mappa vuota. La riconnessione automatica resta da risolvere. La variante si prepara in una directory separata. Il profilo ordinario mantiene bloccati i viaggi al terminale.
+**Viaggio rapido sperimentale.** Il [secondo client sulla VPS](experiments/round50/README.md) ha completato The Dust → Sanctuary → The Dust con Gaige al livello 50 e lo stesso processo dedicato. Con l’invio regolato dei pacchetti, due andate a Sanctuary sono riuscite in automatico. Per entrambi i ritorni è servita una nuova ricerca LAN. La variante si prepara in una directory separata. Il profilo ordinario mantiene bloccati i viaggi al terminale.
 
 Per le prove con il personaggio di livello 51 sul PC Windows, vedi [diagnosi del ritorno](RITORNO-DUST.md), [andata e ritorno](ANDATA-RITORNO.md) e [primi tentativi](VIAGGIO-OSPITE.md).
 
