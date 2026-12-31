@@ -4,6 +4,7 @@
 !/README.md
 !/VIAGGIO-OSPITE.md
 !/ANDATA-RITORNO.md
+!/RITORNO-DUST.md
 !/CONFRONTO-DLC.md
 !/lab.py
 !/inside.py
@@ -18,6 +19,7 @@
 !/discovery.py
 !/dlc_trace.py
 !/init_watch.py
+!/test_init_watch.py
 !/test_reference.py
 !/campaign.py
 !/read_wsg.py

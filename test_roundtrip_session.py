@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 import lab
-from steam_session import (process_stamp, reconnect_log_gate, relay_verified,
+from platform_lab import travel_purge_config
+from steam_session import (process_stamp, reconnect_log_gate, recovery_ready, relay_verified,
                            retained_announcement, roundtrip_gate, terminal_ready)
 
 
@@ -28,6 +29,76 @@ def leg(number, empty=False):
 
 
 class RoundTripTests(unittest.TestCase):
+    def test_recovery_requires_private_native_rejoins(self):
+        for flags in ([],['--round-trip'],['--round-trip','--campaign-guest','--native-rejoin']):
+            with patch('sys.argv',['lab','.','steam-travel','--recover-dust',*flags]):
+                with self.assertRaisesRegex(SystemExit,'Dust recovery requires'):lab.main()
+
+    def test_recovery_gate_requires_closed_relay_and_later_empty_world(self):
+        config=dict(event='registered',guards=6,leg=1,world='interlude_p',seamless=True,
+                    native_rejoin=True,recover_dust=True,empty=False,
+                    reconnect=True,protected=False,round_trip=True)
+        station=[dict(event='station',key=k,leg=1,ok=True) for k in ('interlude','sanctuary')]
+        left=[dict(event='leaving',method=k,leg=2) for k in ('Destroyed','Logout')]
+        marker=dict(event='recovery_ready',leg=2,world='interlude_p',wall=110,seconds=50,
+                    verified=True,lan=True,missions=287,stations=73,level=51,local=0,players=0,
+                    open_slots=1,game_state=4,gri_state=4)
+        live=dict(net=1,players=0,local=0,limit=1,loading=0,identities=0,world='Interlude_P',
+                  game='WillowCoopGameInfo',wall=112,seconds=52)
+        log=[config,*station,*leg(1),*leg(2)[:-1],*left,marker]
+        traffic=dict(eof=True,reopens=[(4,4),(20,21)],to_game=30,from_game=31)
+        self.assertTrue(recovery_ready(log,[live],traffic))
+        for bad in (log[:-1],log[1:],log+[marker],log[:-2]+[marker],
+                    log+[dict(event='confirmed',leg=2)],log+[dict(event='failed',leg=2)]):
+            self.assertFalse(recovery_ready(bad,[live],traffic))
+        for k,v in dict(local=1,players=1,lan=False,stations=72,missions=286,verified=1,
+                        level=1,open_slots=True,game_state=2,gri_state=2,seconds=float('nan')).items():
+            self.assertFalse(recovery_ready(log[:-1]+[dict(marker,**{k:v})],[live],traffic))
+        for k,v in dict(net=0,loading=1,local=1,players=1,identities=1,world='SanctuaryAir_P',
+                        seconds=49,wall=124,limit=2).items():
+            self.assertFalse(recovery_ready(log,[dict(live,**{k:v})],traffic))
+        for change in (dict(eof=False),dict(from_game=21),dict(reopens=[])):
+            self.assertFalse(recovery_ready(log,[live],dict(traffic,**change)))
+
+    def test_native_timer_rejects_empty_or_combined_trials(self):
+        for flags in ([],['--round-trip'],['--round-trip','--campaign-guest','--lan-ip'],
+                      ['--round-trip','--campaign-guest','--travel-purge-window'],
+                      ['--round-trip','--campaign-guest','--cleanup-before-departure']):
+            with patch('sys.argv',['lab','.','steam-travel','--native-rejoin',*flags]):
+                with self.assertRaisesRegex(SystemExit,'Native rejoin requires'):lab.main()
+
+    def test_purge_window_is_an_exclusive_temporary_override(self):
+        keys=b'TimeBetweenPurgingPendingKillObjects'
+        data=b'\r\n[Engine.Engine]\r\nNetworkDevice=original\r\n'
+        base=b'[Engine.Engine]\r\n'+keys+b'=60\r\n'
+        changed=travel_purge_config(data,base)
+        self.assertEqual(changed.replace(keys+b'=180\r\n',b''),data)
+        for copy,original in ((data+data,base),(data,b''),(data+keys+b'=60',base),
+                              (data,base+base),(data,base.replace(b'=60',b'=600'))):
+            with self.assertRaises(ValueError):travel_purge_config(copy,original)
+        for flags in ([],['--round-trip','--lan-ip'],['--round-trip','--cleanup-before-departure']):
+            with patch('sys.argv',['lab','.','steam-travel','--travel-purge-window',*flags]):
+                with self.assertRaisesRegex(SystemExit,'Purge window requires'):lab.main()
+
+    def test_source_cleanup_requires_round_trip_with_default_driver(self):
+        for flags in ([],['--round-trip','--lan-ip']):
+            with patch('sys.argv',['lab','.','steam-travel','--cleanup-before-departure',*flags]):
+                with self.assertRaisesRegex(SystemExit,'standard round-trip driver'):lab.main()
+
+    def test_driver_comparison_limited_to_complete_round_trip_in_selection_mode(self):
+        flags=('--lan-ip --via-loader --completed-world --guest-travel --terminal-reconnect '
+               '--cleanup-before-rejoin --join-flow selection --refresh-before-travel --init-compatibility '
+               '--world-seed --mission-track --early-journal --dlc-trace --discover --broadcast '
+               '--reference-save sample.sav --private-audio --compare-init').split()
+        for mode in ('--route-check --empty-lan-check',
+                     '--campaign-guest --play-probe --shot-origin --instant-bullets'):
+            with tempfile.TemporaryDirectory() as d:
+                args=['lab',str(Path(d)/'missing'),'steam-travel',*flags,*mode.split()]
+                with patch('sys.argv',args):
+                    with self.assertRaisesRegex(SystemExit,'Join flow requires'):lab.main()
+                with patch('sys.argv',args+['--round-trip']):
+                    with self.assertRaises(FileNotFoundError):lab.main()
+
     def test_explicit_option_needs_cleanup_and_empty_lan_check(self):
         for args in ([],['--terminal-reconnect'],
                      ['--terminal-reconnect','--cleanup-before-rejoin','--route-check']):

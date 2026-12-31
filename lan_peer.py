@@ -31,13 +31,22 @@ def frames(buf, discovery=False):
         yield (channel, packet) if discovery else packet
 
 
-def _validate(discovery, search_only, gate, round_trip=False):
+def _validate(discovery, search_only, gate, round_trip=False, recovery=False, recovery_ports=None):
     if search_only and not discovery:
         raise ValueError('Search-only requires discovery')
     if gate is not None and (search_only or not callable(gate)):
         raise ValueError('Invalid travel gate')
     if type(round_trip) is not bool or (round_trip and gate is None):
         raise ValueError('Round trip requires a travel gate')
+    if type(recovery) is not bool or (recovery and (gate is not None or recovery_ports is None)):
+        raise ValueError('Recovery requires a fresh session after the return')
+    if recovery_ports is not None:
+        # A private in-memory set shared by the two sequential invocations.
+        # The round trip reserves three game sources and one search source.
+        if (not discovery or search_only or recovery == round_trip
+                or type(recovery_ports) is not set or len(recovery_ports) != (4 if recovery else 0)
+                or any(type(p) is not int or not 1 <= p <= 65535 for p in recovery_ports)):
+            raise ValueError('Invalid recovery port history')
 
 
 class _TravelGate:
@@ -83,9 +92,9 @@ class _TravelGate:
 
 
 def serve(listener, deadline, emit, discovery=False, broadcast=False, search_only=False, gate=None,
-          *, round_trip=False):
+          *, round_trip=False, recovery=False, recovery_ports=None):
     """Bounded test, no client addresses or packet contents logged."""
-    _validate(discovery, search_only, gate, round_trip)
+    _validate(discovery, search_only, gate, round_trip, recovery, recovery_ports)
     with selectors.DefaultSelector() as selector:
         selector.register(listener, selectors.EVENT_READ)
         while time.monotonic() < deadline:
@@ -100,6 +109,8 @@ def serve(listener, deadline, emit, discovery=False, broadcast=False, search_onl
                     options = {} if gate is None else {'gate':gate}
                     if round_trip:
                         options['round_trip'] = True
+                    if recovery_ports is not None:
+                        options.update(recovery=recovery, recovery_ports=recovery_ports)
                     return play(conn, deadline, emit, discovery, broadcast, search_only, **options)
                 except (ValueError, OSError) as exc:
                     emit(link='error',kind=type(exc).__name__)
@@ -109,8 +120,8 @@ def serve(listener, deadline, emit, discovery=False, broadcast=False, search_onl
 
 
 def play(conn, deadline, emit, discovery=False, broadcast=False, search_only=False, gate=None,
-         *, round_trip=False):
-    _validate(discovery, search_only, gate, round_trip)
+         *, round_trip=False, recovery=False, recovery_ports=None):
+    _validate(discovery, search_only, gate, round_trip, recovery, recovery_ports)
     counts = dict(to_game=0,from_game=0,to_search=0,from_search=0)
     travel = _TravelGate(gate,emit,round_trip) if gate is not None else None
     if travel and not travel.poll(counts):
@@ -121,13 +132,26 @@ def play(conn, deadline, emit, discovery=False, broadcast=False, search_only=Fal
             endpoints[LAN] = SEARCH
         ports = {}
         def connect(channel):
-            sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-            sock.connect(endpoints[channel])
+            # Keep any colliding socket out of the selector and owned by the
+            # stack until shutdown. The kernel cannot assign its port again.
+            attempts = 1 if recovery_ports is None else len(recovery_ports) + 1
+            for _ in range(attempts):
+                sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                sock.connect(endpoints[channel])
+                if recovery_ports is None:
+                    break
+                source = sock.getsockname()[1]
+                if source not in recovery_ports:
+                    recovery_ports.add(source)
+                    break
+            else:
+                raise ValueError('Fresh UDP source unavailable')
             sock.settimeout(1)
             ports[channel] = sock
             selector.register(sock, selectors.EVENT_READ, channel)
         for channel in endpoints:
-            connect(channel)
+            if channel or not recovery:
+                connect(channel)
         if broadcast:
             if not discovery:
                 raise ValueError('Broadcast requires discovery')
@@ -169,6 +193,9 @@ def play(conn, deadline, emit, discovery=False, broadcast=False, search_only=Fal
                         discard_partial = bool(buf)
                         emit(link='reopen',paused_packets=paused_packets + int(discard_partial),**counts)
                         paused_packets = 0
+                # A game frame queued before the reply, even split over two
+                # reads, must not become the first packet of the new session.
+                await_search = recovery and not counts['from_search']
                 for key, _ in ready:
                     if time.monotonic()>=deadline:
                         break
@@ -189,6 +216,9 @@ def play(conn, deadline, emit, discovery=False, broadcast=False, search_only=Fal
                                 continue
                             if search_only and channel!=LAN:
                                 continue
+                            if recovery and ((channel and counts['to_search']) or
+                                             (not channel and await_search)):
+                                continue
                             if channel and counts['to_search']>=12:
                                 raise ValueError('Search limit reached')
                             ports[channel].send(packet)
@@ -197,7 +227,7 @@ def play(conn, deadline, emit, discovery=False, broadcast=False, search_only=Fal
                                 report = 0
                     else:
                         channel = key.data
-                        if not channel and key.fileobj is not ports[0]:
+                        if not channel and key.fileobj is not ports.get(0):
                             continue
                         try:
                             reply, sender = key.fileobj.recvfrom(MAX_PACKET+1)
@@ -211,10 +241,14 @@ def play(conn, deadline, emit, discovery=False, broadcast=False, search_only=Fal
                             continue
                         if sender!=endpoints[channel]:
                             continue
+                        if recovery and not channel and not counts['to_game']:
+                            continue
                         if channel and not 0 < counts['to_search'] - counts['from_search']:
                             continue
                         if not 0 < len(reply) <= MAX_PACKET:
                             raise ValueError("Unexpected packet size")
+                        if recovery and channel:
+                            connect(0)
                         conn.sendall((channel | len(reply)).to_bytes(2,"big")+reply)
                         counts['from_search' if channel else 'from_game'] += 1
                         if channel:
@@ -222,6 +256,8 @@ def play(conn, deadline, emit, discovery=False, broadcast=False, search_only=Fal
                                 deadline=min(deadline,time.monotonic()+20)
                             emit(search_reply='unicast' if key.fileobj is ports[LAN] else 'broadcast')
                             report = 0
+                if await_search and counts['from_search'] and buf:
+                    discard_partial = True
                 if time.monotonic() >= report:
                     emit(**counts)
                     report = time.monotonic()+(2 if counts['to_game'] else 10)
@@ -233,8 +269,8 @@ def play(conn, deadline, emit, discovery=False, broadcast=False, search_only=Fal
 
 
 def listen(deadline, emit, discovery=False, broadcast=False, search_only=False, gate=None,
-           *, round_trip=False):
-    _validate(discovery, search_only, gate, round_trip)
+           *, round_trip=False, recovery=False, recovery_ports=None):
+    _validate(discovery, search_only, gate, round_trip, recovery, recovery_ports)
     if ([v for k,v in socket.if_nameindex()]!=['lo'] or os.getuid()!=1000
             or ENDPOINT.parent.stat().st_uid != os.getuid()
             or stat.S_IMODE(ENDPOINT.parent.stat().st_mode) != 0o700):
@@ -243,8 +279,9 @@ def listen(deadline, emit, discovery=False, broadcast=False, search_only=False, 
         listener.bind(str(ENDPOINT))
         try:
             listener.listen(1)
-            emit(link='ready',destination='private-bl2',discovery=discovery,search_only=search_only)
+            emit(link='ready',destination='private-bl2',discovery=discovery,search_only=search_only,
+                 **({'recovery':True} if recovery else {}))
             return serve(listener,deadline,emit,discovery,broadcast,search_only,
-                         gate=gate,round_trip=round_trip)
+                         gate=gate,round_trip=round_trip,recovery=recovery,recovery_ports=recovery_ports)
         finally:
             ENDPOINT.unlink(missing_ok=True)

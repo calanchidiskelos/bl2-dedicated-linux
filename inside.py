@@ -52,6 +52,20 @@ if 'BL2_JOIN_FLOW' in os.environ:
          and all(os.environ.get(key)=='1' for key in ('BL2_PRIVATE_BROADCAST','BL2_DISCOVERY',
                  'BL2_DLC_TRACE','BL2_WORLD_SEED','BL2_BEFORE_TRAVEL','BL2_INIT_COMPATIBILITY'))
          and 'BL2_REFRESH_CONTENT' not in os.environ,'Invalid join observation')
+if 'BL2_RECOVER_DUST' in os.environ:
+    need(all(os.environ.get(k)=='1' for k in ('BL2_RECOVER_DUST','BL2_NATIVE_REJOIN','BL2_DISCOVERY',
+         'BL2_PRIVATE_BROADCAST','BL2_GUEST_TRAVEL','BL2_CAMPAIGN_GUEST'))
+         and Path('/run/bl2-peer').is_dir(),'Invalid Dust recovery')
+if 'BL2_NATIVE_REJOIN' in os.environ:
+    need(all(os.environ.get(k)=='1' for k in ('BL2_NATIVE_REJOIN','BL2_ROUND_TRIP','BL2_CAMPAIGN_GUEST'))
+         and not any(k in os.environ for k in ('BL2_SOURCE_CLEANUP','BL2_TRAVEL_PURGE_WINDOW','BL2_ROUTE_CHECK')),
+         'Invalid native rejoin')
+if 'BL2_TRAVEL_PURGE_WINDOW' in os.environ:
+    need(os.environ.get('BL2_ROUND_TRIP')=='1' and os.environ.get('BL2_TRAVEL_PURGE_WINDOW')=='1'
+         and 'BL2_SOURCE_CLEANUP' not in os.environ,'Invalid purge trial')
+if 'BL2_SOURCE_CLEANUP' in os.environ:
+    need(os.environ.get('BL2_ROUND_TRIP')=='1' and os.environ.get('BL2_SOURCE_CLEANUP')=='1',
+         'Departure cleanup requires round trip')
 if 'BL2_ROUND_TRIP' in os.environ:
     need(all(os.environ.get(k)=='1' for k in ('BL2_ROUND_TRIP','BL2_RECONNECT','BL2_EMPTY_CLEANUP'))
          and ('BL2_ROUTE_CHECK' not in os.environ or os.environ.get('BL2_EMPTY_LAN_CHECK')=='1'),

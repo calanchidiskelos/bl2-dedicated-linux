@@ -362,6 +362,36 @@ def process_stamp(proc):
     # Keep the identifier private and report only whether it stayed the same.
     return proc.name,int((proc/'stat').read_text().rsplit(')',1)[1].split()[19])
 
+def recovery_ready(travel,worlds,traffic):
+    """Only reopen after the first relay ended and an empty final world was measured again."""
+    if (traffic.get('eof') is not True or not relay_verified(traffic,2)
+            or roundtrip_gate(travel)!='reopen2' or not terminal_ready(travel,reconnect=True,round_trip=True)
+            or not worlds or not isinstance(worlds[-1],dict)):
+        return False
+    configs=[r for r in travel if r['event']=='registered']
+    if (len(configs)!=1 or configs[0].get('recover_dust') is not True
+            or configs[0].get('native_rejoin') is not True or configs[0].get('empty') is not False):
+        return False
+    events=[r for r in travel if r['leg']==2 and r['event'] in
+            ('reopen','leaving','recovery_ready','confirmed','settled','stable')]
+    steps=[r['event'] if r['event']!='leaving' else r.get('method') for r in events]
+    if steps not in (['reopen','Destroyed','Logout','recovery_ready'],
+                     ['reopen','Logout','recovery_ready']):
+        return False
+    marker=events[-1]
+    last=worlds[-1]
+    if (marker.get('verified') is not True or marker.get('lan') is not True
+            or marker.get('world')!='interlude_p' or str(last.get('world')).lower()!='interlude_p'
+            or last.get('game')!='WillowCoopGameInfo'):
+        return False
+    for row,fields in ((marker,dict(players=0,local=0,missions=287,stations=73,level=51,
+                                   game_state=4,gri_state=4,open_slots=1)),
+                       (last,dict(net=1,limit=1,players=0,local=0,identities=0,loading=0))):
+        if any(type(row.get(k)) is not int or row[k]!=v for k,v in fields.items()):return False
+        if any(type(row.get(k)) not in (float,int) or not 0<=row[k]<float('inf')
+               for k in ('wall','seconds')):return False
+    return all(0<last[k]-marker[k]<=12 for k in ('wall','seconds'))
+
 def run(emit,watch=False):
     if any(prefix.iterdir()) or any(p.exists()!=watch for p in (game/'Binaries/Win32/ddraw.dll',game/'Binaries/Win32/Plugins',game/'sdk_mods')):
         raise SystemExit('Game environment is not clean')
@@ -410,6 +440,14 @@ def run(emit,watch=False):
     terminal=os.environ.get('BL2_GUEST_TRAVEL')=='1'
     reconnect=os.environ.get('BL2_RECONNECT')=='1'
     round_trip=os.environ.get('BL2_ROUND_TRIP')=='1'
+    recover_dust=os.environ.get('BL2_RECOVER_DUST')=='1'
+    recovery_started=False
+    recovery_ports=set()
+    retry_traffic={}
+    if recover_dust and not (round_trip and guest and campaign and terminal
+            and os.environ.get('BL2_NATIVE_REJOIN')=='1' and os.environ.get('BL2_DISCOVERY')=='1'
+            and os.environ.get('BL2_PRIVATE_BROADCAST')=='1'):
+        raise SystemExit('Missing Dust recovery checks')
     legs=2 if round_trip else 1
     process_key=None
     unchanged=True
@@ -451,11 +489,15 @@ def run(emit,watch=False):
     announced=False
     # Allow a slow first DLC load, then the same limited guest window as before.
     deadline=start+(2200 if normal else 795 if guest else 285 if view else 142 if os.environ.get('BL2_DLC_TRACE')=='1' else 120 if discovery else 180)
+    if guest and round_trip and os.environ.get('BL2_NATIVE_REJOIN')=='1':
+        deadline=start+(1290 if recover_dust else 925)
     if staging and os.environ.get('BL2_WORLD_SEED')=='1':deadline=start+161
     selecting=os.environ.get('BL2_JOIN_FLOW')=='selection'
     shot_origin=os.environ.get('BL2_SHOT_ORIGIN')=='1'
     if selecting and not guest:deadline=start+(202 if os.environ.get('BL2_VIA_LOADER')=='1' else 175)
-    if route:deadline=start+(395 if round_trip else 275 if reconnect else 216)
+    if route:
+        long_check=round_trip and os.environ.get('BL2_TRAVEL_PURGE_WINDOW')=='1'
+        deadline=start+(520 if long_check else 395 if round_trip else 275 if reconnect else 216)
     steam=sp.Popen(args,**hidden)
     audio_at=30 if os.environ.get('BL2_LAB_AUDIO')=='1' else None
     try:
@@ -557,6 +599,7 @@ def run(emit,watch=False):
                     broadcast=os.environ.get('BL2_PRIVATE_BROADCAST')=='1'
                     def relay():
                         def relay_event(**values):
+                            if values.get('link')=='client_eof':traffic['eof']=True
                             if terminal and 'from_game' in values:
                                 traffic.update({k:values[k] for k in ('from_game','to_game')})
                                 if values.get('link')=='reopen':
@@ -564,6 +607,7 @@ def run(emit,watch=False):
                             emit(**values)
                         options={'gate':reconnect_log_gate(game/'sdk_mods/guest_travel.jsonl',round_trip=round_trip),
                                  'round_trip':round_trip} if reconnect else {}
+                        if recover_dust:options['recovery_ports']=recovery_ports
                         replies.append(listen(deadline,relay_event,discovery,broadcast,search_only=listing,**options))
                     link=Thread(target=relay,daemon=True)
                     link.start()
@@ -584,9 +628,40 @@ def run(emit,watch=False):
                     for row in observations(game/'sdk_mods/lan.jsonl')):
                 emit(announcement_aborted=True)
                 break
+            if recovery_started and link.is_alive():
+                # Do not keep accepting a search after the in-game recovery
+                # window expired. A pending player still needs time to exit.
+                travel=observations(game/'sdk_mods/guest_travel.jsonl')
+                if any(r.get('event')=='failed' for r in travel):
+                    recent=observations(game/'sdk_mods/world.jsonl')
+                    if recent and recent[-1].get('players')==0:
+                        emit(recovery_aborted=True)
+                        break
             if link is not None and not link.is_alive():
                 if ended is None:ended=now
-                if listing or now-ended>=15:break
+                retry=(recover_dust and not recovery_started and traffic.get('eof') is True
+                       and relay_verified(traffic,2) and len(recovery_ports)==4)
+                if (retry and bl2 and unchanged and process_key is not None and udp_seconds>=10
+                        and beacon_seconds>=2 and deadline-now>=345):
+                    travel=observations(game/'sdk_mods/guest_travel.jsonl')
+                    snap=observations(game/'sdk_mods/world.jsonl')
+                    if any(r.get('event') in ('failed','stable') and r.get('leg')==2 for r in travel):
+                        break
+                    if recovery_ready(travel,snap,traffic) and assess(s,snap,udp_seconds,target)['dedicated']:
+                        # The first listener has returned and unlinked its private socket.
+                        # The manual channel has no travel permissions or further retries.
+                        recovery_started=True
+                        ended=None
+                        def recovery_relay():
+                            def report(**values):
+                                if 'from_game' in values:retry_traffic.update(values)
+                                emit(**dict(values,recovery=True))
+                            listen(min(deadline,time.monotonic()+345),report,True,True,
+                                   recovery=True,recovery_ports=recovery_ports)
+                        link=Thread(target=recovery_relay,daemon=True)
+                        link.start()
+                        continue
+                if listing or now-ended>=(95 if retry else 15):break
             if prev!=state:
                 emit(elapsed=t,steam=state[1],launcher=state[2],game=bl2,game_log=bool(logs),log_size=len(s),local_7777=state[-1])
                 prev=state
@@ -654,6 +729,13 @@ def run(emit,watch=False):
                     result['rejoined']=bool(restart_ok and result['reconnect_traffic'] and result['one_peer']
                                             and stats['rejoined'])
                     result['sustained']=result['rejoined'] and stats['sustained']
+                    if recover_dust:
+                        from reconnect_evidence import recovered_dust
+                        result['manual_channel']=recovery_started
+                        result['recovered_dust']=bool(recovery_started and restart_ok and result['reconnect_traffic']
+                            and retry_traffic.get('from_search')==1 and retry_traffic.get('to_search')==1
+                            and retry_traffic.get('to_game',0)>0 and retry_traffic.get('from_game',0)>0
+                            and recovered_dust(travel,rows,observations(game/'sdk_mods/startup.jsonl')))
             elif route:
                 result['route_verified']=bool(result['route_verified'] and result['terminal_ready']
                                               and result['transition_count']==2)
@@ -686,7 +768,7 @@ def run(emit,watch=False):
     if steam.returncode!=0:return 4
     if not ever:return 2
     if route:return 0 if result['route_verified'] else 6
-    if reconnect:return 0 if result['sustained'] else 6
+    if reconnect:return 0 if result['sustained'] or result.get('recovered_dust') else 6
     if terminal and not result.get('terminal_protected'):return 6
     if listing:return 0 if result['listing_verified'] else 6
     if normal:return 0 if announced and result['guest_roundtrip'] else 8

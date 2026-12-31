@@ -72,27 +72,35 @@ class SearchOnlyTests(unittest.TestCase):
                 play.assert_called_with(conn,deadline,emit,True,True,True)
             self.assertEqual(path.unlink.call_count,3)
 
-    def simulate(self,events,*,broadcast=False,deadline=60,search_only=True):
+    def simulate(self,events,*,broadcast=False,deadline=60,search_only=True,
+                 sources=(),recovery=False,recovery_ports=None,round_trip=False):
         self.conn=MagicMock()
         self.logs=[]
         self.now=0
         self.sockets=[]
+        sources=iter(sources)
+        phase='open'
         def create(*args):
             sock=MagicMock()
             sock.__enter__.return_value=sock
+            sock.getsockname.side_effect=lambda:('127.0.0.1',next(sources))
             self.sockets.append(sock)
             return sock
         def select(timeout):
+            nonlocal phase
             self.now+=timeout
             if not events:return []
-            index,data=events.pop(0)
+            index,data,*stage=events.pop(0)
+            if stage:phase=stage[0]
+            channel=None
             if index is None:
                 self.conn.recv.return_value=data
                 obj=self.conn
             else:
                 obj=self.sockets[index]
                 obj.recvfrom.return_value=data
-            key=SimpleNamespace(fileobj=obj,data=lan_peer.LAN)
+                channel=next(c.args[2] for c in selector.register.call_args_list if c.args[0] is obj)
+            key=SimpleNamespace(fileobj=obj,data=channel)
             return [(key,1)]
         selector=MagicMock()
         selector.select.side_effect=select
@@ -101,7 +109,91 @@ class SearchOnlyTests(unittest.TestCase):
                 patch.object(time,'monotonic',side_effect=lambda:self.now):
             factory.return_value.__enter__.return_value=selector
             return lan_peer.play(self.conn,deadline,lambda **row:self.logs.append(row),
-                                 True,broadcast,search_only)
+                                 True,broadcast,search_only,gate=(lambda:phase) if round_trip else None,
+                                 round_trip=round_trip,recovery=recovery,recovery_ports=recovery_ports)
+
+    def test_round_trip_then_recovery_rejects_all_previous_sources(self):
+        used=set()
+        self.simulate([(None,b'\x00\x01A'),(0,(b'B',lan_peer.GAME)),
+                       (None,b'\x00\x01X','pause'),(None,b'\x00\x01C','reopen'),
+                       (2,(b'D',lan_peer.GAME)),(None,b'\x00\x01X','pause2'),
+                       (None,b'\x00\x01E','reopen2'),(4,(b'F',lan_peer.GAME)),(None,b'')],
+                      search_only=False,round_trip=True,recovery_ports=used,
+                      sources=[10000,10001,10002,10000,10003])
+        self.assertEqual(used,{10000,10001,10002,10003})
+        self.sockets[3].send.assert_not_called()
+        self.simulate([(None,b'\x80\x01Q'),(1,(b'A',lan_peer.SEARCH)),
+                       (None,b'\x00\x01C'),(3,(b'D',lan_peer.GAME)),(None,b'')],
+                      search_only=False,recovery=True,recovery_ports=used,
+                      sources=[10001,10004,10003,10005])
+        self.sockets[0].send.assert_not_called()
+        self.sockets[2].send.assert_not_called()
+        self.sockets[1].send.assert_called_once_with(b'Q')
+        self.sockets[3].send.assert_called_once_with(b'C')
+        self.assertEqual(self.logs[-1],dict(link='closed',to_game=1,from_game=1,to_search=1,from_search=1))
+        with self.assertRaises(ValueError):
+            self.simulate([],search_only=False,recovery=True,recovery_ports=used)
+        self.assertFalse(self.sockets)
+
+    def test_recovery_requires_single_valid_search_and_ignores_stale_game_frames(self):
+        self.simulate([(2,(b'X',lan_peer.SEARCH)), (None,b'\x00\x01A\x80'),
+                       (None,b'\x01Q\x80\x01Y\x00\x02X'), (0,(b'Y',lan_peer.GAME)),
+                       (1,(b'R',lan_peer.SEARCH)), (0,(b'D',lan_peer.SEARCH)),
+                       (3,(b'X',lan_peer.GAME)), (None,b'X\x80\x01Z\x00\x01G'),
+                       (3,(b'H',lan_peer.GAME)), (None,b'')],
+                      search_only=False,broadcast=True,recovery=True,
+                      recovery_ports=set(range(10000,10004)),sources=[10004,10005])
+        self.sockets[0].send.assert_called_once_with(b'Q')
+        self.sockets[3].send.assert_called_once_with(b'G')
+        self.assertEqual(self.conn.sendall.call_args_list,
+                         [call(lan_peer.READY_LAN),call(b'\x80\x01R'),call(b'\x00\x01H')])
+        self.assertIn(dict(search_reply='broadcast'),self.logs)
+
+    def test_recovery_no_reply_no_game_socket_or_deadline_extension(self):
+        self.assertFalse(self.simulate([(None,b'\x80\x01Q\x00\x01X'),(0,(b'A',lan_peer.GAME)),
+                                        (None,b'\x00\x01Y')], search_only=False, deadline=8,
+                                       recovery=True,recovery_ports=set(range(10000,10004)),sources=[10004]))
+        self.assertEqual(self.now,8)
+        self.assertEqual(len(self.sockets),1)
+        self.sockets[0].connect.assert_called_once_with(lan_peer.SEARCH)
+        self.conn.sendall.assert_called_once_with(lan_peer.READY_LAN)
+
+    def test_recovery_refuses_incomplete_or_unrelated_profiles_before_binding(self):
+        used=set(range(10000,10004))
+        with patch.object(socket,'socket') as create:
+            for history in (None,set(),{1,2,3},[1,2,3,4],{1,2,3,-1}):
+                with self.assertRaises(ValueError):
+                    lan_peer.listen(1,None,True,recovery=True,recovery_ports=history)
+            for extra in (dict(gate=lambda:'open'),dict(search_only=True),dict(round_trip=True)):
+                with self.assertRaises(ValueError):
+                    lan_peer.listen(1,None,True,recovery=True,recovery_ports=used,**extra)
+            with self.assertRaises(ValueError):
+                lan_peer.listen(1,None,False,recovery=True,recovery_ports=used)
+            create.assert_not_called()
+
+    def test_recovery_listener_one_accept_and_rollback_on_error(self):
+        used=set(range(10000,10004))
+        conn=MagicMock()
+        conn.getsockopt.return_value=struct.pack('3i',1,1000,1000)
+        events=[]
+        listener=MagicMock()
+        listener.__enter__.return_value=listener
+        listener.accept.side_effect=lambda: (events.append('accept') or (conn,None))
+        with patch.object(socket,'if_nameindex',return_value=[(1,'lo')]), \
+                patch.object(os,'getuid',return_value=1000),patch.object(lan_peer,'ENDPOINT') as path, \
+                patch.object(socket,'socket',return_value=listener) as create, \
+                patch.object(lan_peer.selectors,'DefaultSelector'), \
+                patch.object(lan_peer,'play',side_effect=OSError()) as play:
+            path.parent.stat.return_value=SimpleNamespace(st_mode=0o700,st_uid=1000)
+            deadline=time.monotonic()+2
+            def emit(**row):events.append(row)
+            self.assertFalse(lan_peer.listen(deadline,emit,True,True,recovery=True,recovery_ports=used))
+            create.assert_called_once_with(socket.AF_UNIX,socket.SOCK_STREAM)
+            listener.accept.assert_called_once_with()
+            play.assert_called_once_with(conn,deadline,emit,True,True,False,recovery=True,recovery_ports=used)
+            path.unlink.assert_called_once_with(missing_ok=True)
+            self.assertEqual(events,[dict(link='ready',destination='private-bl2',discovery=True,
+                                          search_only=False,recovery=True),'accept',dict(link='error',kind='OSError')])
 
     def test_drops_game_frames_and_times_out_twenty_seconds_after_first_reply(self):
         accepted=self.simulate([(None,b'\x00\x02xy\x80\x01Q'),(0,(b'A',lan_peer.SEARCH)),

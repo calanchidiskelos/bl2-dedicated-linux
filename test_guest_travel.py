@@ -217,6 +217,35 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(record['counts']['Engine.NetDriver'],1)
         self.assertTrue(all(v is None or type(v) is int for v in record['counts'].values()))
 
+    def test_ip_comparison_requires_exclusive_active_fallback(self):
+        with self.assertRaisesRegex(ValueError,'round trip'):
+            gt.GuestTravel(self.t.path,self.loader,lan_ip=True)
+        self.t.round_trip=self.t.lan_ip=True
+        self.w.TimeSeconds=10
+        for fallback,steam,expected in [(1,0,True),(1,1,False),(0,1,False),
+                                        (0,0,False),(2,0,False),(1,None,False)]:
+            def find(name):
+                n={'IpDrv.TcpNetDriver':fallback,
+                   'OnlineSubsystemSteamworks.IpNetDriverSteamworks':steam}.get(name,0)
+                if n is None:raise LookupError()
+                return [Obj(Name='Default__object')]+[Obj(Name='other')]*n
+            self.sdk.find_all.side_effect=find
+            self.assertIs(self.t.network_counts(self.w,'initial'),expected)
+
+    def test_wrong_driver_keeps_relay_closed_on_either_leg(self):
+        self.t.round_trip=self.t.lan_ip=self.t.cleanup=self.t.cleanup_requested=True
+        self.t.restored=0
+        self.game.StartGameState=self.gri.StartGameState=2
+        self.w.TimeSeconds=10
+        self.sdk.find_all.return_value=[]
+        with patch.object(gt,'lt_empty',return_value=True),patch.object(gt.time,'monotonic',return_value=6):
+            for leg in (1,2):
+                self.t.phase='reopening'
+                self.t.leg=leg
+                self.t.reopen(self.w,None,gt.GT_MAPS[leg].lower())
+                self.assertEqual(self.t.phase,'failed')
+                self.t.emit.assert_called_with('failed',reason='driver_mismatch')
+
     def test_reopening_needs_four_seconds_of_valid_selection(self):
         self.t.phase='reopening'
         self.t.restored=200
@@ -316,8 +345,63 @@ class TerminalTests(unittest.TestCase):
 
     def test_round_trip_empty_and_connected(self):
         for guest in (False,True):
-            with self.subTest(guest=guest):
-                self.simulate_round_trip(guest)
+            for source_cleanup,purge_window in ((False,False),(True,False),(False,True)):
+                with self.subTest(guest=guest,source_cleanup=source_cleanup,purge_window=purge_window):
+                    self.simulate_round_trip(guest,source_cleanup,purge_window)
+        self.simulate_round_trip(True,False,False,native=True)
+
+    def test_purge_window_rejects_missing_or_changed_interval(self):
+        trial=gt.GuestTravel(self.t.path,self.loader,reconnect=True,cleanup=True,
+                             round_trip=True,purge_window=True)
+        trial.leg=2
+        trial.phase='done'
+        trial.emit=Mock()
+        trial.purge_requested_at=(0,4)
+        self.w.TimeSeconds=200
+        trial.health(self.w,Obj(GamePlayers=[],TimeBetweenPurgingPendingKillObjects=60))
+        self.assertEqual(trial.phase,'failed')
+        trial.emit.assert_called_with('failed',reason='purge_interval')
+        self.assertFalse(trial.stable)
+
+    def test_source_cleanup_refuses_unsafe_or_stale_departure(self):
+        for reason in ('source_guest','source_timeout','source_changed','source_check'):
+            with self.subTest(reason=reason):
+                trial=gt.GuestTravel(self.t.path,self.loader,reconnect=True,cleanup=True,
+                                     round_trip=True,source_cleanup=True)
+                trial.phase='queued'
+                trial.emit=Mock()
+                trial.cleanup_available=Mock(return_value=True)
+                trial.guest=Mock(return_value=None if reason=='source_guest' else self.pc)
+                trial.verify=Mock(return_value=reason!='source_check')
+                self.game.NumPlayers=1
+                self.game.bUseSeamlessTravel=True
+                self.w.TimeSeconds=10
+                self.w.ForceGarbageCollection=Mock()
+                with patch.object(gt.time,'monotonic',return_value=1):
+                    trial.depart(self.w,'interlude_p')
+                self.assertEqual(trial.phase,'preparing_departure')
+                self.w.ForceGarbageCollection.assert_called_once_with(True)
+                if reason=='source_changed':self.game.NumPlayers=0
+                self.w.TimeSeconds=16
+                with patch.object(gt.time,'monotonic',return_value=14 if reason=='source_timeout' else 7):
+                    trial.tick(self.w,Obj(GamePlayers=[]))
+                trial.emit.assert_called_with('failed',reason=reason)
+                self.assertEqual(trial.phase,'failed')
+                self.w.ServerTravel.assert_not_called()
+                self.assertTrue(self.game.bUseSeamlessTravel)
+
+    def test_source_cleanup_rejects_bad_schema_and_unrequested_travel(self):
+        trial=gt.GuestTravel(self.t.path,self.loader,reconnect=True,cleanup=True,
+                             round_trip=True,source_cleanup=True)
+        trial.emit=Mock()
+        self.w.ForceGarbageCollection=Mock()
+        for phase in ('armed','queued'):
+            trial.phase=phase
+            with patch.object(gt,'iw_func',return_value=None):
+                trial.depart(self.w,'interlude_p')
+            trial.emit.assert_called_with('failed',reason='source_precondition')
+        self.w.ForceGarbageCollection.assert_not_called()
+        self.w.ServerTravel.assert_not_called()
 
     def test_first_wait_requires_continuous_ready_guest_and_fresh_terminal_request(self):
         trial=self.t
@@ -350,12 +434,13 @@ class TerminalTests(unittest.TestCase):
         self.request()
         self.assertEqual(trial.phase,'queued')
 
-    def simulate_round_trip(self,guest):
+    def simulate_round_trip(self,guest,source_cleanup,purge_window,native=False):
         clock=100
         self.loader.route=not guest
         self.loader.seed.watch=Obj(guest_counts={})
         trial=gt.GuestTravel(self.t.path,self.loader,reconnect=True,cleanup=True,
-                             keep_lan=not guest,round_trip=True)
+                             keep_lan=not guest,round_trip=True,source_cleanup=source_cleanup,
+                             purge_window=purge_window,native_rejoin=native)
         trial.phase='armed' if guest else 'dry'
         trial.world_ok=Mock(return_value=True)
         trial.guest=Mock(return_value=self.pc)
@@ -396,7 +481,7 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(name,'UpdateStartGameState')
             return Obj(_path_name=lambda:'WillowGame.WillowGameInfo:UpdateStartGameState',
                        FunctionFlags=0x20002,_properties=lambda:[])
-        engine=Obj(GamePlayers=[])
+        engine=Obj(GamePlayers=[],TimeBetweenPurgingPendingKillObjects=180 if purge_window else 60)
         probe=Obj(ended=False,frames=[],origin=Obj(stack=[]),previous={'old':1},
                   throws=Obj(frames=[],radii=[],window_left=3,window_end=9)) if guest else None
         def timer():
@@ -418,6 +503,15 @@ class TerminalTests(unittest.TestCase):
                 self.assertTrue(trial.lan_verified(self.w,'departure'))
                 trial.depart(self.w,'interlude_p')
             for leg,target in enumerate(('SanctuaryAir_P','Interlude_P'),1):
+                if source_cleanup:
+                    self.assertEqual(trial.phase,'preparing_departure')
+                    self.assertEqual(self.w.ForceGarbageCollection.call_count,leg*2-1)
+                    clock+=6
+                    self.w.TimeSeconds+=5
+                    timer()
+                    self.assertEqual(self.w.ServerTravel.call_count,leg-1)
+                    self.w.TimeSeconds+=1
+                    timer()
                 self.assertEqual((trial.leg,trial.phase),(leg,'travelling'))
                 self.assertFalse(trial.cleanup_requested)
                 self.assertFalse(trial.shortened)
@@ -429,7 +523,7 @@ class TerminalTests(unittest.TestCase):
                     self.assertTrue(probe.ended)
                     self.assertFalse(probe.previous)
                     self.assertEqual(probe.throws.window_left,0)
-                self.w._path_name=lambda:target+'.TheWorld'
+                self.w._path_name=lambda target=target:target+'.TheWorld'
                 self.w.TimeSeconds=5
                 self.game.NumPlayers=0
                 self.game.StartGameState=self.gri.StartGameState=0
@@ -447,7 +541,7 @@ class TerminalTests(unittest.TestCase):
                 timer()
                 self.assertEqual(trial.phase,'reopening')
                 self.assertTrue(trial.cleanup_requested)
-                self.assertEqual(self.w.ForceGarbageCollection.call_count,leg)
+                self.assertEqual(self.w.ForceGarbageCollection.call_count,leg*(1+int(source_cleanup)))
                 self.assertEqual(trial.seed.apply.call_count,leg)
                 self.assertEqual(stations.call_count,leg)
                 clock+=5
@@ -456,14 +550,20 @@ class TerminalTests(unittest.TestCase):
                     self.assertEqual(trial.phase,'rejoining')
                     self.game.NumPlayers=1
                     timer()
-                    self.assertEqual(self.game.SetStartGameTimer.call_count,leg-1)
-                    clock+=10
-                    self.w.TimeSeconds+=10
+                    self.assertEqual(self.game.SetStartGameTimer.call_count,0 if native else leg-1)
+                    clock+=125 if native else 10
+                    self.w.TimeSeconds+=125 if native else 10
                     timer()
-                    self.assertEqual(self.game.SetStartGameTimer.call_count,leg)
+                    self.assertEqual(self.game.SetStartGameTimer.call_count,0 if native else leg)
                     self.assertIsNone(trial.first)
                     for name in ('ApplyPlayerSaveGameData','ApplyInventorySaveGameData','ApplyWeaponSaveGameData'):
                         trial.seed.watch.guest_counts[name]=leg
+                    timer()
+                    self.assertIsNone(trial.first)
+                    trial.seed.watch.guest_counts['ServerSetSaveGameData']=leg
+                    timer()
+                    self.assertIsNone(trial.first)
+                    trial.seed.watch.guest_counts['ServerItemSaveGameDataCompleted']=leg*2
                     timer()
                     clock+=5
                     self.w.TimeSeconds+=5
@@ -473,13 +573,27 @@ class TerminalTests(unittest.TestCase):
                 self.assertEqual(trial.phase,'done')
                 self.assertEqual(trial.leg,leg)
                 clock+=70
-                self.w.TimeSeconds=79
+                self.w.TimeSeconds=79 if not native else 205
                 timer()
                 self.assertFalse(trial.stable)
                 self.assertEqual(self.w.ServerTravel.call_count,leg)
                 clock+=10
-                self.w.TimeSeconds=100
+                self.w.TimeSeconds=100 if not native else 215
                 timer()
+                if purge_window and leg==2:
+                    self.assertFalse(trial.stable)
+                    clock=trial.purge_requested_at[0]+185
+                    self.w.TimeSeconds=195
+                    timer()
+                    self.assertFalse(trial.stable)
+                    clock+=6
+                    self.w.TimeSeconds=194.99
+                    timer()
+                    self.assertFalse(trial.stable)
+                    clock+=3
+                    self.w.TimeSeconds=199
+                    timer()
+                    self.assertTrue(trial.stable)
                 if guest and leg==1:
                     self.assertEqual((trial.phase,trial.leg),('armed',2))
                     send(self.station)
@@ -494,10 +608,13 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(self.w.ServerTravel.call_count,2)
         for event in ('departure','cleanup_requested','reopen','stable' if guest else 'empty_stable'):
             self.assertEqual([r['leg'] for r in rows if r['event']==event],[1,2])
+        self.assertEqual([r['event'] for r in rows if r['event'] in ('source_cleanup','source_checked','departure')],
+                         (['source_cleanup','source_checked','departure'] if source_cleanup else ['departure'])*2)
         if guest:
-            self.assertEqual([r['waited'] for r in rows if r['event']=='quick_start'],[10,10])
+            self.assertEqual([r['waited'] for r in rows if r['event']=='quick_start'],[] if native else [10,10])
             self.assertEqual([(r['leg'],r['world']) for r in rows if r['event']=='armed'],[(2,'sanctuaryair_p')])
-            self.assertEqual([(r['leg'],r['world']) for r in rows if r['event']=='quick_start'],
+            start_event='native_countdown' if native else 'quick_start'
+            self.assertEqual([(r['leg'],r['world']) for r in rows if r['event']==start_event],
                              [(1,'sanctuaryair_p'),(2,'interlude_p')])
             self.assertEqual([r['leg'] for r in rows if r['event']=='confirmed'],[1,1,2,2])
         else:
@@ -739,3 +856,223 @@ class TerminalTests(unittest.TestCase):
         self.t.arrive(self.w,None,'interlude_p')
         self.t.seed.apply.assert_not_called()
         self.assertEqual(self.t.phase,'failed')
+
+
+class DustRecoveryTests(unittest.TestCase):
+    """Reproduce the observed 2→3→4 start phases without a controller left behind."""
+    def setUp(self):
+        for control in (patch.object(gt.time,'monotonic',side_effect=lambda:self.now),
+                        patch.object(gt,'LAN',Obj(campaign_level=50),create=True),
+                        patch.object(gt,'lan_campaign_readback',return_value={'verified':True}),
+                        patch.object(gt,'gp_timer',return_value=False)):
+            control.start()
+            self.addCleanup(control.stop)
+        self.prepare()
+
+    def prepare(self):
+        self.now=100
+        self.settings=Obj(Class=Obj(Name='WillowOnlineGameSettings'),bIsLanMatch=True,bIsDedicated=True,
+                          bAllowJoinInProgress=True,bShouldAdvertise=True,NumPublicConnections=1,
+                          NumPrivateConnections=0,NumOpenPublicConnections=1)
+        interface=Obj(LanAnnouncePort=14001,LanBeaconState=1,GetGameSettings=Mock(return_value=self.settings))
+        gri=Obj(PRIArray=[],StartGameState=2,OverpowerLevelModifier=0,GetCurrPlaythrough=lambda:2,
+                FastTravelLocations=list(range(73)))
+        game=Obj(Class=Obj(Name='WillowCoopGameInfo'),GameReplicationInfo=gri,StartGameState=2,
+                 GameInterface=interface,PlayerReplicationInfoClass=Obj(ClassDefaultObject=Obj(SessionName='Game')),
+                 NumPlayers=0,MaxPlayers=1,bUseSeamlessTravel=True,SetStartGameTimer=Mock(),UpdateStartGameState=Mock())
+        self.w=Obj(Game=game,GRI=gri,NetMode=1,TimeSeconds=8,PreparingLevelNames=[],CommittedPersistentLevel=None,
+                   bStartup=False,bBegunPlay=True,IsPreparingMapChange=lambda:False,IsInSeamlessTravel=lambda:False,
+                   _path_name=lambda:'Interlude_P.TheWorld',ServerTravel=Mock(),ForceGarbageCollection=Mock())
+        self.w.StreamingLevels=[Obj(PackageName='Interlude_'+name,bIsRequestingUnloadAndRemoval=False,
+                                     bShouldBeVisible=name!='Px',LoadedLevel=object(),bIsVisible=name!='Px')
+                                for name in ('Audio','Combat','Light','FX','Dynamic','Skybox','Px')]
+        gri.MissionTracker=Obj(WorldInfo=self.w,bDataValidated=True,bDeleteMe=False,MissionList=[1]*287)
+        self.engine=Obj(GamePlayers=[],DLCEnumerator=Obj(NamedDLCCompatibilityBundles=[1]*21),
+                        DLCManager=Obj(InstalledContent=[1]*36,RejectedContent=[],bDlcEnumOutstanding=False,
+                                       HasCompatibilityData=lambda:True,NeedsCompatibilityPack=lambda:False))
+        self.watch=Obj(admission=2,guest_counts={k:2 for k in gt.GT_TRANSFER+gt.GT_PUBLISHED})
+        seed=Obj(target='interlude_p',seed=dict(mode=2,complete=True,missions=[1]*287),
+                 sdk=Obj(find_all=Mock(return_value=[])),watch=self.watch,verified=True)
+        self.loader=Obj(seed=seed,route=False,complete=True,stations=[1]*73,phase='retained',failed=False)
+        t=self.t=gt.GuestTravel(None,self.loader,reconnect=True,round_trip=True,cleanup=True,
+                               native_rejoin=True,recover_dust=True)
+        t.started_legs=t.leg=2
+        t.return_ready=t.cleanup_requested=True
+        t.phase='reopening'
+        t.since=85
+        t.restored=95
+        t.first=None
+        t.layers_requested=True
+        t.describe=Mock()
+        t.verify=Mock(return_value=True)
+        self.rows=[]
+        t.emit=lambda event,**row:self.rows.append(dict(event=event,leg=t.leg,**row))
+        self.poll()
+        self.assertEqual(t.recovery,'automatic_wait')
+
+    def poll(self,seconds=0,event='Engine.GameInfo:Timer'):
+        self.now+=seconds
+        self.w.TimeSeconds+=seconds
+        self.t.poll(self.w,self.engine,event)
+
+    def login(self):
+        self.watch.admission+=1
+        self.poll(1,'begin/Engine.GameInfo:PreLogin')
+        self.pc=Obj(WorldInfo=self.w,Pawn=None,bReturningToMenu=False)
+        self.pri=Obj(Owner=self.pc,ExpLevel=51,bIsSaving=False,bSaveGameLoaded=False)
+        self.pc.PlayerReplicationInfo=self.pri
+        self.w.GRI.PRIArray=[self.pri]
+        self.w.Game.NumPlayers=1
+        self.poll(2,'WillowGame.WillowCoopGameInfo:PostLogin')
+        for name in gt.GT_PUBLISHED:self.watch.guest_counts[name]+=1
+
+    def logout(self):
+        self.w.Game.StartGameState=self.w.GRI.StartGameState=3
+        self.poll(119,'begin/WillowGame.WillowCoopGameInfo:Logout')
+        self.w.Game.NumPlayers=0
+        self.poll(.05,'WillowGame.WillowCoopGameInfo:Logout')
+        self.w.GRI.PRIArray=[]
+        self.w.Game.StartGameState=self.w.GRI.StartGameState=4
+
+    def ready(self):
+        self.login()
+        self.logout()
+        self.poll(1)
+        self.poll(3)
+        self.assertEqual(self.t.recovery,'manual_wait')
+
+    def test_explicit_recovery_only(self):
+        for opts in ({},dict(native_rejoin=True),dict(round_trip=True,reconnect=True,cleanup=True)):
+            with self.assertRaises(ValueError):
+                gt.GuestTravel(None,self.loader,recover_dust=True,**opts)
+        self.loader.route=True
+        with self.assertRaises(ValueError):
+            gt.GuestTravel(None,self.loader,reconnect=True,round_trip=True,cleanup=True,
+                           keep_lan=True,native_rejoin=True,recover_dust=True)
+
+    def test_one_manual_reentry_needs_fresh_application_and_stability(self):
+        self.ready()
+        self.assertEqual(self.rows[-1],dict(event='recovery_ready',leg=2,world='interlude_p',
+            seconds=round(self.w.TimeSeconds,3),verified=True,local=0,players=0,missions=287,
+            stations=73,level=51,game_state=4,gri_state=4,lan=True,open_slots=1))
+        self.poll(70)
+        self.login()
+        self.pc.Pawn=Obj(Weapon=object(),GetExpLevel=lambda:51)
+        self.t.guest=Mock(return_value=self.pc)
+        self.poll(120)
+        for name in gt.GT_TRANSFER:
+            self.assertIsNone(self.t.first)
+            self.watch.guest_counts[name]+=1
+            self.poll()
+        self.assertIsNotNone(self.t.first)
+        self.poll(4)
+        self.assertEqual(self.t.phase,'done')
+        self.poll(77)
+        self.assertTrue(self.t.stable)
+        self.t.request('InitiateTravel',None,None)
+        self.assertEqual([x['event'] for x in self.rows if x['event'] in
+                         ('recovery_ready','confirmed','settled','stable','blocked')],
+                         ['recovery_ready','confirmed','confirmed','settled','stable','blocked'])
+        self.w.Game.SetStartGameTimer.assert_not_called()
+        self.w.Game.UpdateStartGameState.assert_not_called()
+        self.w.ServerTravel.assert_not_called()
+        self.w.ForceGarbageCollection.assert_not_called()
+
+    def test_failed_third_login_must_be_unambiguous(self):
+        for key in gt.GT_PARTIAL+gt.GT_PUBLISHED:
+            with self.subTest(key=key):
+                self.prepare()
+                self.login()
+                if key in gt.GT_PARTIAL:self.watch.guest_counts[key]=self.watch.guest_counts.get(key,0)+1
+                else:self.watch.guest_counts[key]-=1
+                self.logout()
+                self.assertEqual(self.t.phase,'failed')
+        for key,value in (('ExpLevel',1),('bSaveGameLoaded',True),('bIsSaving',True)):
+            self.prepare()
+            self.login()
+            setattr(self.pri,key,value)
+            self.logout()
+            self.assertEqual(self.t.phase,'failed')
+        for bad in ('pawn','restart','confirmed','voluntary'):
+            self.prepare()
+            self.login()
+            if bad=='pawn':self.pc.Pawn=object()
+            if bad=='restart':self.poll(1,'begin/Engine.GameInfo:RestartPlayer')
+            if bad=='confirmed':self.t.first=self.now
+            if bad=='voluntary':self.pc.bReturningToMenu=True
+            self.logout()
+            self.assertEqual(self.t.phase,'failed')
+
+    def test_wait_for_cleanup_valid_session_and_two_empty_readbacks(self):
+        self.login()
+        self.logout()
+        self.t.sdk.find_all.return_value=[Obj(Name='PendingController')]
+        self.poll(49)
+        self.poll(1)
+        self.t.sdk.find_all.return_value=[]
+        self.settings.NumOpenPublicConnections=0
+        self.poll(3)
+        self.poll(1)
+        self.settings.NumOpenPublicConnections=1
+        self.poll(3)
+        self.w.StreamingLevels[0].bIsVisible=False
+        self.poll(3)
+        self.w.StreamingLevels[0].bIsVisible=True
+        self.poll(3)
+        self.assertFalse(self.t.recovery_used)
+        self.poll(3)
+        self.assertTrue(self.t.recovery_used)
+        self.assertEqual([r['reason'] for r in self.rows if r['event']=='recovery_wait'],
+                         ['empty_objects','lan','second_readback','layers','second_readback'])
+
+    def test_wait_reasons_follow_state_without_repeating(self):
+        self.login()
+        self.logout()
+        for obj,key,value in ((self.engine.DLCManager,'RejectedContent',[1]),
+                              (self.w.GRI,'StartGameState',3),
+                              (self.w.GRI.MissionTracker,'bDataValidated',False)):
+            with patch.object(obj,key,value):
+                self.poll(2)
+                self.poll(2)
+        self.assertEqual([r['reason'] for r in self.rows if r['event']=='recovery_wait'],
+                         ['world','start_state','journal'])
+        self.assertFalse(self.t.recovery_used)
+
+    def test_no_extension_without_matching_logout_and_no_retry(self):
+        self.login()
+        self.w.Game.NumPlayers=0
+        self.w.GRI.PRIArray=[]
+        self.poll(168)
+        self.assertEqual(self.t.phase,'failed')
+        self.assertFalse(self.t.recovery_used)
+        self.prepare()
+        self.ready()
+        self.poll(219)
+        self.assertEqual(self.t.phase,'rejoining')
+        self.poll(2)
+        self.assertEqual(self.t.phase,'failed')
+        self.prepare()
+        self.ready()
+        self.login()
+        self.logout()
+        self.assertEqual(self.t.phase,'failed')
+        self.assertEqual(sum(r['event']=='recovery_ready' for r in self.rows),1)
+
+    def test_no_stale_or_foreign_session_after_logout(self):
+        for bad in ('map','clock','extra_login','late_item','campaign','invalid_lan','invalid_dlc'):
+            with self.subTest(bad=bad):
+                self.prepare()
+                self.login()
+                self.logout()
+                if bad=='map':self.w._path_name=lambda:'SanctuaryAir_P.TheWorld'
+                if bad=='clock':self.w.TimeSeconds=0
+                if bad=='extra_login':self.login()
+                if bad=='late_item':self.watch.guest_counts['ServerSetItemSaveGameData']=1
+                if bad=='campaign':self.t.verify.return_value=False
+                if bad=='invalid_lan':self.settings.bIsDedicated=False
+                if bad=='invalid_dlc':self.engine.DLCManager.RejectedContent=[1]
+                self.poll(1)
+                self.poll(3)
+                self.poll(81)
+                self.assertEqual(self.t.phase,'failed')
+                self.assertFalse(self.t.recovery_used)

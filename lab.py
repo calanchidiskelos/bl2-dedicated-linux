@@ -41,6 +41,10 @@ def main():
     cli.add_argument('--terminal-reconnect',action='store_true',help='One non-seamless trip to Sanctuary with a fresh admission')
     cli.add_argument('--round-trip',action='store_true',help='Allow one return to The Dust after a stable stay in Sanctuary')
     cli.add_argument('--cleanup-before-rejoin',action='store_true',help='Request one stock garbage collection in the empty destination')
+    cli.add_argument('--cleanup-before-departure',action='store_true',help='Round trip only. Request a stock collection on the source map and recheck before travelling')
+    cli.add_argument('--travel-purge-window',action='store_true',help='Compare a 180s engine purge interval and observe the final map past that interval')
+    cli.add_argument('--native-rejoin',action='store_true',help='Let the stock character timer finish on both readmissions of the campaign guest')
+    cli.add_argument('--recover-dust',action='store_true',help='Allow one new LAN search after an interrupted, unequipped return to The Dust')
     cli.add_argument('--empty-lan-check',action='store_true',help='Verify one isolated game session through empty world replacement')
     cli.add_argument('--refresh-dynamic',action='store_true',help='Empty completed world only. Reattach the loaded Dynamic layer after the journal')
     cli.add_argument('--listing-only',action='store_true',help='Inspect the completed campaign from one LAN browser, without gameplay traffic')
@@ -60,6 +64,15 @@ def main():
     if opt.garage_check:opt.garage_event=True
     need(not opt.loader_transition or opt.guest_travel,'The transition experiment requires --guest-travel')
     need(not opt.cleanup_before_rejoin or opt.terminal_reconnect,'Cleanup requires --terminal-reconnect')
+    need(not opt.cleanup_before_departure or (opt.round_trip and not opt.lan_ip),
+         'Departure cleanup requires the standard round-trip driver')
+    need(not opt.travel_purge_window or (opt.round_trip and not opt.lan_ip and not opt.cleanup_before_departure),
+         'Purge window requires a standard round trip without source cleanup')
+    need(not opt.native_rejoin or (opt.round_trip and opt.campaign_guest and not
+         (opt.lan_ip or opt.cleanup_before_departure or opt.travel_purge_window)),
+         'Native rejoin requires the standard one-guest round trip')
+    need(not opt.recover_dust or (opt.native_rejoin and opt.broadcast and opt.discover and not opt.route_check),
+         'Dust recovery requires native rejoin and private LAN discovery')
     need(not opt.round_trip or (opt.terminal_reconnect and opt.cleanup_before_rejoin
          and (not opt.route_check or opt.empty_lan_check)),
          'Round trip requires reconnect, cleanup and LAN retention on an empty route')
@@ -111,7 +124,7 @@ def main():
         need(opt.mode=='steam-travel' and opt.target=='Interlude_P' and opt.world_seed
              and opt.reference_save and opt.discover and opt.broadcast and opt.dlc_trace
              and opt.refresh_before_travel and opt.init_compatibility
-             and not any((opt.guest,opt.listen_guest,opt.lan_ip,opt.refresh_content,opt.menu_view)),
+             and not any((opt.guest,opt.listen_guest,opt.lan_ip and not opt.round_trip,opt.refresh_content,opt.menu_view)),
              'Join flow requires the isolated Interlude campaign')
     steam = opt.mode.startswith('steam-')
     if opt.listen_guest:
@@ -123,7 +136,7 @@ def main():
     if opt.campaign_guest:
         need(opt.mode=='steam-travel' and opt.target in ('Glacial_P','Interlude_P') and opt.discover and opt.broadcast
              and opt.dlc_trace and opt.refresh_before_travel and opt.init_compatibility
-             and opt.reference_save and opt.world_seed and not opt.lan_ip and not opt.refresh_content,
+             and opt.reference_save and opt.world_seed and (not opt.lan_ip or opt.round_trip) and not opt.refresh_content,
              'Campaign guest requires the complete private LAN trial')
         opt.guest=True
     need(not opt.guest or opt.mode=='steam-travel' or opt.listen_guest,'Invalid guest mode')
@@ -222,6 +235,10 @@ def main():
             if opt.terminal_reconnect:
                 env['BL2_RECONNECT']='1'
                 if opt.round_trip:env['BL2_ROUND_TRIP']='1'
+                if opt.cleanup_before_departure:env['BL2_SOURCE_CLEANUP']='1'
+                if opt.travel_purge_window:env['BL2_TRAVEL_PURGE_WINDOW']='1'
+                if opt.native_rejoin:env['BL2_NATIVE_REJOIN']='1'
+                if opt.recover_dust:env['BL2_RECOVER_DUST']='1'
                 if opt.cleanup_before_rejoin:env['BL2_EMPTY_CLEANUP']='1'
                 if opt.empty_lan_check:env['BL2_EMPTY_LAN_CHECK']='1'
                 if opt.campaign_guest:bind(HERE/'reconnect_evidence.py','/reconnect_evidence.py')
@@ -267,10 +284,18 @@ def main():
         if steam:cmd+=['/usr/bin/dbus-run-session','--']
         cmd.extend(['/usr/bin/python3','-I','-B','/inside.py',opt.mode,outer])
     print('Steam 49520 build 9218157, verified executable, mode',opt.mode,flush=True)
+    # Bound the laboratory separately from the game's network timeouts.
+    if opt.listen_guest:duration=2280
+    elif opt.recover_dust:duration=1360
+    elif opt.guest:duration=990 if opt.native_rejoin else 860
+    elif opt.round_trip:duration=575 if opt.travel_purge_window else 450
+    elif opt.listing_only:duration=420
+    elif opt.menu_view or opt.terminal_reconnect:duration=330
+    else:duration=250 if steam else 145
     run=['/usr/bin/systemd-run','--user','--scope','--unit=bl2-dedicated-lab',
          '--property=CPUQuota='+('200%' if steam else '100%'),'--property=CPUWeight=10','--property=IOWeight=10',
          '--property=MemoryMax='+('4096M' if steam else '2048M'),'--property=MemorySwapMax=0','--property=TasksMax=720',
-         '/usr/bin/timeout','--kill-after=4s','2280s' if opt.listen_guest else '860s' if opt.guest else '450s' if opt.round_trip else '420s' if opt.listing_only else '330s' if opt.menu_view or opt.terminal_reconnect else '250s' if steam else '145s',*cmd]
+         '/usr/bin/timeout','--kill-after=4s',f'{duration}s',*cmd]
     return subprocess.run(run,stdin=subprocess.DEVNULL).returncode
 if __name__=='__main__':
     sys.path.insert(0,str(HERE))

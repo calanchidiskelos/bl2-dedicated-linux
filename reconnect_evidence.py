@@ -228,6 +228,11 @@ def timeline(travel, worlds, *, leg=1):
 
 
 def roundtrip_timeline(travel, worlds):
+    """Keep automatic transfer results separate from a later manual recovery."""
+    return _roundtrip(travel, worlds, recovery=False)
+
+
+def _roundtrip(travel, worlds, *, recovery):
     """Keep the outbound result even if the return is incomplete or fails."""
     result = dict(outbound=dict(rejoined=False, sustained=False),
                   inbound=dict(rejoined=False, sustained=False),
@@ -239,6 +244,8 @@ def roundtrip_timeline(travel, worlds):
     outbound, inbound = travel[:boundary], travel[boundary:]
     result['outbound'] = timeline(outbound, worlds)
     if not result['outbound']['sustained'] or not inbound:
+        return result
+    if not recovery and any(isinstance(r, dict) and r.get('event') == 'recovery_ready' for r in travel):
         return result
     stable = outbound[-1]
     window = _window(inbound, leg=2)
@@ -284,6 +291,33 @@ def roundtrip_timeline(travel, worlds):
     return result
 
 
+def _source_wait(travel, leg):
+    """Measure the source-side wait, not completion of the engine collection."""
+    events = ('source_cleanup', 'source_checked', 'departure')
+    if not isinstance(travel, (list, tuple)) or any(not isinstance(r, dict) for r in travel):
+        return None
+    rows = [r for r in travel if _counts(r,leg=leg) and r.get('event') in events]
+    if not rows or rows[0].get('event') != 'source_cleanup':
+        return None
+    bad = dict(verified=False)
+    if tuple(r['event'] for r in rows) != events:
+        return bad
+    clean, check, depart = rows
+    headers = [r for r in travel if r.get('event') == 'registered']
+    players = 0 if len(headers) == 1 and headers[0].get('empty') is True else 1
+    if (any(r.get('world') != _ROUTE[leg-1] or not _time(r.get('wall')) for r in rows)
+            or not clean['wall'] <= check['wall'] <= depart['wall']
+            or check.get('verified') is not True
+            or any(not _time(r.get('seconds')) or not _counts(r,local=0,players=players) for r in rows[:2])):
+        return bad
+    wait, simulated = check.get('waited'), check.get('simulated')
+    if (not all(_time(x) and 6 <= x <= 12 for x in (wait, simulated))
+            or abs(check['wall'] - clean['wall'] - wait) > 0.1
+            or abs(check['seconds'] - clean['seconds'] - simulated) > 0.002):
+        return bad
+    return dict(verified=True,waited=wait,simulated=simulated)
+
+
 def _selection_wait(travel, leg):
     """CLI diagnostic only. A later disconnect cannot undo a measured wait."""
     result = dict(verified=False, waited=None, simulated=None, timer=None)
@@ -291,6 +325,38 @@ def _selection_wait(travel, leg):
         return result
     rows = [r for r in travel if _counts(r, leg=leg)]
     starts = [r for r in rows if r.get('event') == 'quick_start']
+    if any(r.get('native_rejoin') is True or r.get('event') == 'native_countdown' for r in travel):
+        # This verifies the observation of an unshortened countdown. A spawn
+        # and a complete item transfer require independent evidence.
+        config = [r for r in travel if r.get('event') == 'registered']
+        result['mode'] = 'native'
+        if (len(config) != 1 or config[0].get('native_rejoin') is not True
+                or config[0].get('round_trip') is not True or config[0].get('empty') is not False
+                or starts or any(r.get('event') == 'selection_ready' for r in rows)):
+            return result
+        opened = None
+        for row in rows:
+            event = row.get('event')
+            if event in ('confirmed', 'settled', 'stable', 'failed', 'error') or 'error' in row:
+                if result['timer'] is None:
+                    return result
+                continue
+            if event not in ('reopen', 'native_countdown'):
+                continue
+            if row.get('world') != _ROUTE[leg] or not _time(row.get('wall')):
+                return result
+            if event == 'reopen':
+                if (opened is not None or row.get('verified') is not True
+                        or not _counts(row, local=0, players=0, missions=287, stations=73)):
+                    return result
+                opened = row['wall']
+                continue
+            if (opened is None or row['wall'] <= opened or not _time(row.get('seconds'))
+                    or not _time(row.get('timer')) or not 6 <= row['timer'] <= 120 or result['timer'] is not None):
+                return result
+            result['timer'] = row['timer']
+        result['verified'] = result['timer'] is not None
+        return result
     if len(starts) != 1:
         return result
     quick = starts[0]
@@ -348,6 +414,28 @@ _SAVE_EVENTS = ('ClientPublishCachedSaveGameToPRI', 'ServerUpdatePRIWithSaveGame
                 'ClientApplySaveGame', 'ServerItemSaveGameDataCompleted', 'ServerSetSaveGameData',
                 'ApplyPlayerSaveGameData', 'ApplyWeaponSaveGameData', 'ApplyInventorySaveGameData')
 
+_TRANSFER_EVENTS = _SAVE_EVENTS + (
+    'CreateSaveGameReplicationChannel', 'NotifyReceivedSaveGameChannel', 'NotifyClosedSaveGameChannel',
+    'ServerSetItemSaveGameData', 'ServerSetWeaponSaveGameData', 'ServerSetInventorySlotSaveGameData',
+    'ServerSkillSaveGameDataCompleted', 'ServerRequestMissionData', 'FinishSaveGameLoad')
+
+
+def _transfer_times(startup, number, start, end, delta):
+    """Optional diagnostic. Never infer a callback from a cumulative count alone."""
+    first = {}
+    previous = 0
+    for row in startup:
+        key = row.get('save_first')
+        if key not in _TRANSFER_EVENTS or not _counts(row, admission=number):
+            continue
+        at, elapsed = row.get('t'), row.get('since_prelogin')
+        if (key in first or not _time(at) or not start <= at <= end or not _time(elapsed)
+                or elapsed < previous or abs(at - start - elapsed) > 0.05
+                or (key in delta and not delta[key])):
+            return {}
+        first[key] = previous = elapsed
+    return first
+
 
 def _admissions(startup, worlds):
     """Split cumulative callbacks at prelogin, never credit a previous visit to Dust."""
@@ -359,19 +447,21 @@ def _admissions(startup, worlds):
         return []
     # These two clocks have different origins. Match only a complete, ordered
     # sequence of prelogins and admissions in the single-slot session.
+    route = _ROUTE + (_ROUTE[-1],)
     seen = []
     for row in worlds:
         event = row.get('event')
         if event not in ('begin/Engine.GameInfo:PreLogin', _LOGIN[-1]):
             continue
         index, stage = divmod(len(seen), 2)
-        if (index >= len(_ROUTE) or event != ('begin/Engine.GameInfo:PreLogin', _LOGIN[-1])[stage]
-                or str(row.get('world')).lower() != _ROUTE[index]
+        if (index >= len(route) or event != ('begin/Engine.GameInfo:PreLogin', _LOGIN[-1])[stage]
+                or str(row.get('world')).lower() != route[index]
                 or not _counts(row, net=1, local=0, players=stage)):
             return []
         seen.append(event)
     if not seen or len(seen) % 2:
         return []
+    recovery = len(seen) == 8
     snapshots = []
     for row in startup:
         if row.get('guest_boundary') == 'after_logout':
@@ -379,10 +469,15 @@ def _admissions(startup, worlds):
         if 'guest_boundary' not in row and 'before_logout' not in row:
             continue
         if (not _time(row.get('t')) or not isinstance(row.get('observed_events'), dict)
-                or snapshots and (row['t'] <= snapshots[-1]['t'] or 'before_logout' in snapshots[-1])):
+                or snapshots and row['t'] <= snapshots[-1]['t']):
+            return []
+        # A fourth prelogin is only legal after a recorded failed third
+        # admission. Never use logout -> prelogin as an interval of play.
+        if recovery and len(snapshots) == 3 and 'before_logout' not in row:
             return []
         if 'before_logout' in row:
-            if not snapshots or 'guest_boundary' in row:
+            if ('guest_boundary' in row or not isinstance(row['before_logout'], dict) or not snapshots
+                    or len(snapshots) not in ((3, 5) if recovery else (len(seen)//2,))):
                 return []
         elif row.get('guest_boundary') != 'prelogin' or not _counts(row, players=0):
             return []
@@ -390,16 +485,128 @@ def _admissions(startup, worlds):
     if sum('guest_boundary' in r for r in snapshots) != len(seen) // 2:
         return []
     results = []
-    for index, (start, end) in enumerate(zip(snapshots, snapshots[1:])):
+    for start, end in zip(snapshots, snapshots[1:]):
+        index = len(results)
         delta = {}
         for key in _SAVE_EVENTS:
             a, b = (s['observed_events'].get(key, 0) for s in (start, end))
             if type(a) is not int or type(b) is not int or not 0 <= a <= b:
                 return []
             delta[key] = b - a
-        results.append(dict(world=_ROUTE[index], callbacks=delta,
-                            applied=all(delta[k] > 0 for k in _SAVE_EVENTS[-3:])))
+        if 'before_logout' in start:
+            if any(delta.values()):
+                return []
+            continue
+        results.append(dict(world=route[index], callbacks=delta,
+                            applied=all(delta[k] > 0 for k in _SAVE_EVENTS[-3:]),
+                            transfer_complete=all(delta[k] > 0 for k in _SAVE_EVENTS[-5:])))
+        first = _transfer_times(startup, index+1, start['t'], end['t'], delta)
+        if first:
+            results[-1]['seconds_from_prelogin'] = first
+            if 'before_logout' in end and 'ClientApplySaveGame' in first:
+                dt = round(end['t'] - start['t'] - first['ClientApplySaveGame'], 4)
+                if dt >= 0:
+                    results[-1]['apply_to_logout'] = dt
+    if recovery and len(results) == 3:
+        # During play the final cumulative counters are not yet available.
+        # Report observed first calls only, never infer missing calls.
+        first = _transfer_times(startup, 4, snapshots[-1]['t'], float('inf'), {})
+        results.append(dict(world=route[-1], seconds_from_prelogin=first,
+                            applied=all(k in first for k in _SAVE_EVENTS[-3:]),
+                            transfer_complete=all(k in first for k in _SAVE_EVENTS[-5:])))
     return results
+
+
+def recovered_dust(travel, worlds, startup):
+    """Prove exactly one manual admission after an interrupted return to Dust."""
+    admissions = _admissions(startup, worlds)
+    if (len(admissions) != 4 or not isinstance(travel, (tuple, list))
+            or any(not isinstance(r, dict) or not isinstance(r.get('event'), str)
+                   for log in (travel, worlds) for r in log)
+            or [a['transfer_complete'] for a in admissions] != [True, True, False, True]):
+        return False
+    failed = admissions[2]['callbacks']
+    manual = admissions[3].get('callbacks', admissions[3].get('seconds_from_prelogin', {}))
+    if (not all(failed[k] and k in manual for k in _SAVE_EVENTS[:3])
+            or 'callbacks' in admissions[3] and not all(manual[k] for k in _SAVE_EVENTS[:3])
+            or any(failed[k] for k in _SAVE_EVENTS[-5:])):
+        return False
+    # A partial item/skill stream must not be relabelled as a clean failure.
+    prelogins = [r for r in startup if r.get('guest_boundary') == 'prelogin']
+    incomplete = next(r for r in startup if 'before_logout' in r)
+    state = incomplete['before_logout']
+    if (state.get('loaded') is not False or state.get('saving') is not False
+            or not _counts(state, pri_level=51)):
+        return False
+    for key in ('ServerSetItemSaveGameData', 'ServerSetWeaponSaveGameData', 'ServerSetInventorySlotSaveGameData',
+                'ServerSkillSaveGameDataCompleted', 'ApplyMissionSaveGameData', 'FinishSaveGameLoad'):
+        values = [r['observed_events'].get(key, 0) for r in (prelogins[2], incomplete, prelogins[3])]
+        if any(type(n) is not int or n < 0 or n != values[0] for n in values):
+            return False
+    if any(r.get('event') in ('error', 'failed') or 'error' in r for r in travel):
+        return False
+    markers = [r for r in travel if r['event'] == 'recovery_ready']
+    if len(markers) != 1:
+        return False
+    ready = markers[0]
+    dust = _ROUTE[-1]
+    if (not _counts(ready, leg=2, players=0, local=0, missions=287, stations=73,
+                    level=51, open_slots=1, game_state=4, gri_state=4) or ready.get('lan') is not True
+            or ready.get('verified') is not True or ready.get('world') != dust
+            or not _time(ready.get('wall')) or not _time(ready.get('seconds'))):
+        return False
+    inbound = [r for r in travel if _counts(r, leg=2)]
+    required = ('departure', 'arrival', 'reopen', 'recovery_ready', 'confirmed', 'confirmed', 'stable')
+    sequence = [r for r in inbound if r['event'] in required]
+    if tuple(r['event'] for r in sequence) != required:
+        return False
+    depart, arrival, reopen, _, first, last, stable = sequence
+    if (any(not _time(r.get('wall')) for r in sequence)
+            or any(not _time(r.get('seconds')) for r in (first, last, stable))
+            or str(depart.get('destination', 'Interlude_P')).lower() != dust
+            or arrival.get('world') != dust or not depart['wall'] < arrival['wall'] <= reopen['wall']
+            or any(round(stable[k]-last[k], 6) < 76 for k in ('wall', 'seconds'))):
+        return False
+
+    # Check the failed interval independently. A completed logout must
+    # precede the empty-world gate on both clocks. No crossing worlds or
+    # extra users, no successful restart on the failed admission.
+    starts = [i for i, r in enumerate(worlds) if r['event'] == 'begin/Engine.GameInfo:PreLogin']
+    third, fourth = starts[-2:]
+    failed_rows = worlds[third:fourth]
+    exits = [r for r in failed_rows if r['event'] == 'WillowGame.WillowCoopGameInfo:Logout']
+    if len(exits) != 1 or not _counts(exits[0], players=0):
+        return False
+    previous_wall, previous_seconds = -1, -1
+    for r in worlds[third:]:
+        event = r['event']
+        if (str(r.get('world')).lower() != dust or not _counts(r, net=1, local=0, limit=1)
+                or not _time(r.get('wall')) or r['wall'] < previous_wall
+                or not _time(r.get('seconds')) or r['seconds'] < previous_seconds
+                or not (_counts(r, players=0) or _counts(r, players=1))
+                or not (_counts(r, identities=0) or _counts(r, identities=1))
+                or 'error' in r or event in ('error','failed','init')
+                or event.endswith((':InitGame', ':PreCommitMapChange', ':PostCommitMapChange'))
+                or event.endswith(':RestartPlayer') and r['wall'] <= worlds[fourth]['wall']
+                or r['wall'] > stable['wall'] and event.endswith((':PreLogin', ':Login', ':PostLogin'))):
+            return False
+        previous_wall, previous_seconds = r['wall'], r['seconds']
+    post = next(r for r in failed_rows if r['event'] == _LOGIN[-1])
+    nested = tuple(r['event'] for r in failed_rows if r['event'] in _LOGIN)
+    if nested != _LOGIN[-len(nested):]:
+        return False
+    if (not _live(post) or not reopen['wall'] < worlds[third]['wall'] <= post['wall'] < exits[0]['wall']
+            or not exits[0]['wall'] < ready['wall'] < worlds[fourth]['wall'] < first['wall']
+            or not exits[0]['seconds'] <= ready['seconds'] <= worlds[fourth]['seconds'] <= first['seconds']
+            or any(r['players'] for r in failed_rows if r['wall'] > exits[0]['wall'])
+            or any(r['event'].endswith((':PreLogin', ':Login', ':PostLogin'))
+                   for r in failed_rows if r['wall'] > post['wall'])):
+        return False
+    # Apply the standard source, confirmation and stability checks to the
+    # fourth login only. The original, unfiltered trip never earns automatic
+    # rejoin credit. No sample from the failed attempt can prove progress.
+    samples = worlds[:third] + worlds[fourth:]
+    return _roundtrip(travel, samples, recovery=True)['sustained']
 
 
 if __name__ == '__main__':
@@ -417,7 +624,12 @@ if __name__ == '__main__':
         both = args.roundtrip or any(isinstance(row, dict) and _counts(row, leg=2) for row in travel)
         report = roundtrip_timeline(travel, worlds) if both else timeline(travel, worlds)
         if both:
-            report['admissions'] = _admissions(observations(folder / 'startup.jsonl'), worlds)
+            startup = observations(folder / 'startup.jsonl')
+            report['admissions'] = _admissions(startup, worlds)
+            report['recovered_dust'] = recovered_dust(travel, worlds, startup)
             for leg, name in enumerate(('outbound', 'inbound'), 1):
                 report[name]['selection_wait'] = _selection_wait(travel, leg)
+                source = _source_wait(travel, leg)
+                if source is not None:
+                    report[name]['source_wait'] = source
         print(json.dumps(dict(trial=index, **report), sort_keys=True))

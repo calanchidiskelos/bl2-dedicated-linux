@@ -136,7 +136,7 @@ def callback_for(event):
         # A terminal request expires quickly. During both reconnects, also
         # check for a completed selection on the next game timer instead of
         # waiting for the global sample throttle shared with actor events.
-        if (GUEST_TRAVEL is not None and (GUEST_TRAVEL.phase=='queued'
+        if (GUEST_TRAVEL is not None and (GUEST_TRAVEL.phase in ('queued','preparing_departure')
                 or (GUEST_TRAVEL.reconnect and GUEST_TRAVEL.phase in ('travelling','reopening'))
                 or (GUEST_TRAVEL.round_trip and GUEST_TRAVEL.phase=='rejoining'
                     and not GUEST_TRAVEL.shortened))

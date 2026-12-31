@@ -209,6 +209,10 @@ class InitWatch:
             'ClientReceiveMissionData','ClientValidateMissionData')),
         'WillowGame.MissionTracker': frozenset(('SendMissionData','RemoteUpdateMissionData')),
     }
+    # Time transfer callbacks already observed by this probe. No extra hooks,
+    # RPC arguments, save contents or references to a previous world.
+    transfer_events=guest_events['WillowGame.WillowPlayerController']-{
+        'CanSaveGame','SaveGame','SavePlayerSaveGameData'}
     dlc=re.compile(r'dlc|compatibility|downloadable|installcontent|title(screen|menu)|press(start|anykey)|postfrontend|frontend(start|loaded)|^start$|^onstart$|^inputkey$',re.I)
     campaign=re.compile(r'playthrough|gamestage|difficult|experiencelevel|overpowerlevel|^level(cap|number)|^current(level|mission)|^numplayers|^mission(level|progress)|savegame(manager|loader)|^missiontracker|^regiongamestage|^load(save|game)',re.I)
     excluded=re.compile(r'license|marketplace|password|token|key(?!$)|privilege|entitlement|ownership|auth|purchase|account|^WPS_|^PROPERTY_',re.I)
@@ -220,6 +224,9 @@ class InitWatch:
         self.listen=listen
         self.guest_counts={}
         self.guest_checks={}
+        self.admission=0
+        self.prelogin_at=None
+        self.transfer_seen=set()
         self.host_counts={}
         self.unknown_counts={}
         self.host_checks={}
@@ -271,7 +278,16 @@ class InitWatch:
                 else:counts,checks=self.guest_counts,self.guest_checks
                 n=counts.get(name,0)+1
                 counts[name]=n
-                if n==1:self.log(**{role+'_event':name})
+                first=n==1
+                transfer=(self.prelogin_at is not None and name in self.transfer_events
+                          and name not in self.transfer_seen)
+                if first or transfer:
+                    row={role+'_event':name} if first else {}
+                    if transfer:
+                        self.transfer_seen.add(name)
+                        row.update(save_first=name,admission=self.admission,
+                                   since_prelogin=round(time.monotonic()-self.prelogin_at,4))
+                    self.log(**row)
                 # Count only actual Boolean returns. Never invoke the check ourselves.
                 if name in ('CanSaveGame','DoReceivedSaveGameValuesMatchExpected'):
                     results=checks.setdefault(name,dict(yes=0,no=0,unknown=0))
@@ -284,10 +300,16 @@ class InitWatch:
     def guest_boundary(self,phase,world,engine):
         # Bound counters to the connection, including any calls within Logout.
         if not self.guest or phase not in ('prelogin','after_logout'):return
+        # A map change can reach the next PreLogin without a prior Logout.
+        self.prelogin_at=None
         if self.listen:
             if iw_listen_host(world,engine) is None or world.Game.NumPlayers!=1:return
         elif int(world.NetMode)!=1 or len(engine.GamePlayers)!=0 or world.Game.MaxPlayers!=1:
             return
+        elif phase=='prelogin' and world.Game.NumPlayers==0:
+            self.admission+=1
+            self.prelogin_at=time.monotonic()
+            self.transfer_seen.clear()
         self.log(guest_boundary=phase,observed_events=self.guest_counts,
                  server_checks=self.guest_checks,players=int(world.Game.NumPlayers),
                  **iw_start_pair(world),**self.listen_summary(world))

@@ -9,7 +9,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from reconnect_evidence import (_SAVE_EVENTS, _admissions, _selection_wait, rejoined,
+from reconnect_evidence import (_SAVE_EVENTS, _admissions, _selection_wait, _source_wait, recovered_dust, rejoined,
                                 roundtrip_timeline, sustained, timeline)
 from test_guest_travel_evidence import AIR, DUST, step, tick
 
@@ -232,6 +232,104 @@ class ReconnectEvidence(unittest.TestCase):
                                                 map_at_logout=90, connected_for=83.98))
         self.assertFalse(rejoined(rows, worlds))
 
+    def recovery_fixture(self):
+        rows, worlds = self.roundtrip()
+        rows.insert(-5,step('arrival',2,DUST,114))
+        rows[-4:] = [dict(step('recovery_ready',2,DUST,126),seconds=13,verified=True,
+                          local=0,players=0,missions=287,stations=73,level=51,lan=True,
+                          open_slots=1,game_state=4,gri_state=4),
+                     step('confirmed',2,DUST,134,21),step('confirmed',2,DUST,138,25),
+                     step('settled',2,DUST,138.01),step('stable',2,DUST,214,101)]
+        worlds.insert(len(self.start),tick(3,DUST,40,players=0,identities=0,
+                                          event='begin/Engine.GameInfo:PreLogin'))
+        worlds = [r for r in worlds if r.get('wall',0)<124]
+        worlds += [tick(124,DUST,11,players=0,event='WillowGame.WillowCoopGameInfo:Logout'),
+                   tick(125,DUST,12,players=0,identities=0),
+                   tick(127,DUST,14,players=0,identities=0,event='begin/Engine.GameInfo:PreLogin')]
+        worlds += login(129,DUST,16)+[tick(132,DUST,19),tick(136,DUST,23)]
+        worlds += [tick(138+t,DUST,25+t) for t in range(4,77,4)]
+        startup = [dict(guest_registered=k) for k in _SAVE_EVENTS]
+        for i in range(3):
+            startup.append(dict(guest_boundary='prelogin',players=0,t=i*10,
+                                observed_events={k:i for k in _SAVE_EVENTS}))
+        failed = {k:3 if k in _SAVE_EVENTS[:3] else 2 for k in _SAVE_EVENTS}
+        startup += [dict(before_logout=dict(loaded=False,saving=False,pri_level=51),t=29,observed_events=failed),
+                    dict(guest_boundary='after_logout',t=29.1,players=0,observed_events=failed),
+                    dict(guest_boundary='prelogin',players=0,t=30,observed_events=failed.copy()),
+                    dict(before_logout={},t=80,observed_events={k:v+1 for k,v in failed.items()})]
+        return rows, worlds, startup
+
+    def test_manual_recovery_separate_from_automatic_return(self):
+        rows, worlds, startup = self.recovery_fixture()
+        self.assertTrue(recovered_dust(rows,worlds,startup))
+        self.assertEqual([x['transfer_complete'] for x in _admissions(startup,worlds)],
+                         [True,True,False,True])
+        report=roundtrip_timeline(rows,worlds)
+        self.assertTrue(report['outbound']['sustained'])
+        self.assertFalse(report['rejoined'] or report['sustained'])
+        worlds.append(tick(220,DUST,107,players=0,event='WillowGame.WillowCoopGameInfo:Logout'))
+        self.assertTrue(recovered_dust(rows,worlds,startup))
+        self.assertFalse(recovered_dust(rows,worlds,startup[:-1]))
+        first=[dict(save_first=k,admission=4,t=30+i,since_prelogin=i)
+               for i,k in enumerate(_SAVE_EVENTS,1)]
+        self.assertTrue(recovered_dust(rows,worlds,startup[:-1]+first))
+        self.assertFalse(recovered_dust(rows,worlds,startup[:-1]+first[:-1]))
+
+    def test_manual_recovery_rejects_stale_or_extra_admissions(self):
+        rows, worlds, startup = self.recovery_fixture()
+        for change in (dict(world=AIR),dict(local=1),dict(stations=72),dict(missions=286),dict(players=1),
+                       dict(leg=2,open_slots=0),dict(lan=False),dict(level=1),dict(game_state=2),
+                       dict(wall=124),dict(wall=128),dict(seconds=15),dict(verified=1),dict(leg=1)):
+            altered=rows.copy()
+            altered[-5]=dict(altered[-5],**change)
+            self.assertFalse(recovered_dust(altered,worlds,startup))
+        for i in (1,3,4,5,6,7):
+            self.assertFalse(recovered_dust(rows[:-i]+rows[len(rows)-i+1:],worlds,startup))
+        for row in (step('departure',2,DUST,221),step('arrival',2,DUST,221),rows[-1]):
+            self.assertFalse(recovered_dust(rows+[row],worlds,startup))
+        for change in (dict(seconds=100.99),dict(wall=213.99)):
+            self.assertFalse(recovered_dust(rows[:-1]+[dict(rows[-1],**change)],worlds,startup))
+        for event in ('Engine.GameInfo:PreLogin','WillowGame.WillowCoopGameInfo:PostLogin'):
+            self.assertFalse(recovered_dust(rows,worlds+[tick(215,DUST,102,event=event)],startup))
+        no_logout = [r for r in worlds if r.get('wall')!=124]
+        self.assertFalse(recovered_dust(rows,no_logout,startup))
+        for i in (-1,-2,-4,-5,-6):
+            self.assertFalse(recovered_dust(rows,worlds,startup[:i]+startup[len(startup)+i+1:]))
+        for missing in _SAVE_EVENTS:
+            counts=dict(startup[-1]['observed_events'])
+            counts[missing]-=1
+            self.assertFalse(recovered_dust(rows,worlds,startup[:-1]+[dict(startup[-1],observed_events=counts)]))
+        worlds[-8]['players']=0
+        self.assertFalse(recovered_dust(rows,worlds,startup))
+
+    def test_manual_recovery_disallows_partial_streams_and_false_automatic_success(self):
+        rows, worlds, startup = self.recovery_fixture()
+        for state in ({}, dict(loaded=True,saving=False,pri_level=51), dict(loaded=False,saving=True,pri_level=51),
+                      dict(loaded=False,saving=False,pri_level=1)):
+            self.assertFalse(recovered_dust(rows,worlds,startup[:-4]+[dict(startup[-4],before_logout=state)]+startup[-3:]))
+        for field in ('ServerSetWeaponSaveGameData','ServerSkillSaveGameDataCompleted'):
+            partial = [dict(r, observed_events=dict(r['observed_events'], **{field: 1}))
+                       for r in startup[-4:]]
+            self.assertFalse(recovered_dust(rows, worlds, startup[:-4]+partial))
+        for bad in (None, {}, [None], [dict()]):
+            self.assertFalse(recovered_dust(bad, worlds, startup))
+            self.assertFalse(recovered_dust(rows, bad, startup))
+            self.assertFalse(recovered_dust(rows, worlds, bad))
+        for change in (dict(world=AIR), dict(identities=2), dict(local=1),
+                       dict(event='Engine.GameInfo:RestartPlayer'), dict(event='Engine.GameInfo:PostLogin')):
+            altered = [dict(r, **change) if r.get('wall') == 122 else r for r in worlds]
+            self.assertFalse(recovered_dust(rows, altered, startup))
+        logs = {'world': worlds, 'guest_travel': rows, 'startup': startup}
+        observer = SimpleNamespace(observations=lambda path: logs[path.stem])
+        output = io.StringIO()
+        with patch.dict(sys.modules, steam_session=observer), contextlib.redirect_stdout(output), \
+                patch.object(sys, 'argv', ['reconnect_evidence', '--roundtrip', 'observer']):
+            runpy.run_module('reconnect_evidence', run_name='__main__')
+        report = json.loads(output.getvalue())
+        self.assertTrue(report['recovered_dust'])
+        self.assertFalse(report['rejoined'] or report['sustained'])
+        self.assertEqual(len(report['admissions']), 4)
+
     def test_roundtrip_same_tick_activation_and_cli_partial_results(self):
         rows, worlds = self.roundtrip()
         rows[-8] = dict(rows[-8], wall=rows[-9]['wall'])
@@ -280,6 +378,13 @@ class ReconnectEvidence(unittest.TestCase):
         startup.append(dict(before_logout={}, t=3, observed_events=counts))
         result = _admissions(startup, worlds)
         self.assertEqual([x['applied'] for x in result], [True, True, False])
+        self.assertEqual([x['transfer_complete'] for x in result], [True, True, False])
+        for missing in ('ServerItemSaveGameDataCompleted', 'ServerSetSaveGameData'):
+            partial = {k: 3 for k in _SAVE_EVENTS}
+            partial[missing] = 2
+            last = _admissions(startup[:-1]+[dict(startup[-1], observed_events=partial)], worlds)[-1]
+            self.assertTrue(last['applied'])
+            self.assertFalse(last['transfer_complete'])
         self.assertEqual(result[-1]['callbacks']['ClientApplySaveGame'], 1)
         self.assertEqual(result[-1]['callbacks']['ServerSetSaveGameData'], 0)
         self.assertNotIn('private', repr(result))
@@ -289,6 +394,62 @@ class ReconnectEvidence(unittest.TestCase):
         for value in (True, 1, -1, None):
             counts['ServerSetSaveGameData'] = value
             self.assertFalse(_admissions(startup, worlds))
+
+    def test_save_times_are_optional_and_bounded_to_each_prelogin(self):
+        startup = [dict(guest_registered=k) for k in _SAVE_EVENTS]
+        worlds = []
+        for i, world in enumerate((DUST, AIR, DUST)):
+            startup.extend([dict(guest_boundary='prelogin', players=0, t=i*10,
+                                 observed_events={k:i for k in _SAVE_EVENTS}),
+                            dict(save_first='ClientApplySaveGame', t=i*10+i+1,
+                                 since_prelogin=i+1, admission=i+1, private='secret')])
+            worlds.extend([tick(i*10, world, 1, event='begin/Engine.GameInfo:PreLogin', players=0),
+                           *login(i*10+1, world, 2)])
+        startup.append(dict(before_logout={}, t=25,
+                            observed_events={k:3 if k in _SAVE_EVENTS[:3] else 2 for k in _SAVE_EVENTS}))
+        rows = _admissions(startup, worlds)
+        self.assertEqual([r['seconds_from_prelogin']['ClientApplySaveGame'] for r in rows],[1,2,3])
+        self.assertEqual(rows[2]['apply_to_logout'],2)
+        self.assertFalse(rows[2]['applied'])
+        self.assertNotIn('secret',repr(rows))
+        for change in (dict(t=19),dict(t=26),dict(since_prelogin=True),dict(since_prelogin=2),
+                       dict(admission=2),dict(save_first='ApplyWeaponSaveGameData')):
+            bad = startup[:-2]+[dict(startup[-2],**change),startup[-1]]
+            self.assertNotIn('seconds_from_prelogin',_admissions(bad,worlds)[2])
+
+    def test_source_wait_is_separate_from_destination_cleanup(self):
+        clean=dict(step('source_cleanup',2,AIR,175),seconds=93,local=0,players=1)
+        check=dict(clean,event='source_checked',wall=181.2,seconds=99.2,waited=6.2,
+                   simulated=6.2,verified=True)
+        departure=step('departure',2,AIR,181.3)
+        rows=[clean,check,departure]
+        self.assertIsNone(_source_wait(rows,1))
+        self.assertTrue(_source_wait(rows,2)['verified'])
+        empty=[dict(event='registered',empty=True),dict(clean,players=0),dict(check,players=0),departure]
+        self.assertTrue(_source_wait(empty,2)['verified'])
+        self.assertFalse(_source_wait(empty[1:],2)['verified'])
+        for change in (dict(world=DUST),dict(local=True),dict(players=0),dict(wall=182),
+                       dict(seconds=98),dict(verified=1),dict(waited=3),dict(simulated=float('nan'))):
+            self.assertFalse(_source_wait([clean,dict(check,**change),departure],2)['verified'])
+        self.assertFalse(_source_wait(rows[:-1],2)['verified'])
+        self.assertFalse(_source_wait(rows+rows,2)['verified'])
+
+    def test_native_countdown_is_observed_per_leg_and_not_a_quick_start(self):
+        config = dict(event='registered', leg=1, native_rejoin=True, round_trip=True, empty=False)
+        reopen = dict(world=DUST, event='reopen', leg=2, verified=True, local=0,
+                      players=0, missions=287, stations=73, wall=40)
+        timer = dict(world=DUST, event='native_countdown', leg=2, wall=55, seconds=21, timer=118)
+        rows = [config, reopen, timer]
+        self.assertEqual(_selection_wait(rows, 2),
+                         dict(mode='native', verified=True, timer=118, waited=None, simulated=None))
+        self.assertFalse(_selection_wait(rows, 1)['verified'])
+        for change in (dict(world=AIR), dict(wall=39), dict(timer=True), dict(timer=5),
+                       dict(leg=1), dict(timer=float('nan')), dict(seconds=None)):
+            self.assertFalse(_selection_wait([config, reopen, dict(timer, **change)], 2)['verified'])
+        for bad in (rows[1:], rows+[timer], rows+[dict(timer, event='quick_start')],
+                    [config, timer, reopen], [config, dict(reopen, players=1), timer],
+                    [config, reopen, dict(timer, event='failed'), timer]):
+            self.assertFalse(_selection_wait(bad, 2)['verified'])
 
     def test_selection_wait_uses_latest_eligibility_and_checks_both_clocks(self):
         reopen = self.travel[3]

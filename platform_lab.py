@@ -2,6 +2,15 @@
 from pathlib import Path
 import tempfile, re, os, hashlib, json
 
+def travel_purge_config(data,base):
+    """Only override the known engine default in the disposable map config."""
+    header=b'[Engine.Engine]'
+    key=b'TimeBetweenPurgingPendingKillObjects'
+    if (data.splitlines().count(header)!=1 or data.count(header)!=1 or key.lower() in data.lower()
+            or base.lower().count(key.lower())!=1 or key+b'=60' not in base.splitlines()):
+        raise ValueError('Unrecognized purge setting')
+    return data.replace(header,header+b'\r\n'+key+b'=180')
+
 def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None):
     os.umask(0o077)
     home=base/'home'
@@ -112,6 +121,10 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
             need(env.get('BL2_GUEST_TRAVEL')=='1' and data.count(b'TransitionMap=ExampleEntry.umap')==1,
                  'Unknown transition configuration')
             data=data.replace(b'TransitionMap=ExampleEntry.umap',b'TransitionMap=Loader.umap')
+        if env.get('BL2_TRAVEL_PURGE_WINDOW')=='1':
+            need(env.get('BL2_ROUND_TRIP')=='1' and not lan_ip and 'BL2_SOURCE_CLEANUP' not in env,
+                 'Invalid purge trial')
+            data=travel_purge_config(data,(original/'Engine/Config/BaseEngine.ini').read_bytes())
         if lan_ip:
             driver=b'NetworkDevice=OnlineSubsystemSteamworks.IpNetDriverSteamworks'
             fallback=b'NetworkDevice=IpDrv.TcpNetDriver'
@@ -222,8 +235,15 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
                     cleanup=env.get('BL2_EMPTY_CLEANUP')=='1'
                     keep_lan=env.get('BL2_EMPTY_LAN_CHECK')=='1'
                     round_trip=env.get('BL2_ROUND_TRIP')=='1'
+                    source_cleanup=env.get('BL2_SOURCE_CLEANUP')=='1'
+                    purge_window=env.get('BL2_TRAVEL_PURGE_WINDOW')=='1'
+                    native_rejoin=env.get('BL2_NATIVE_REJOIN')=='1'
+                    recover_dust=env.get('BL2_RECOVER_DUST')=='1'
                     source=source.replace('GUEST_TRAVEL = None',(here/'guest_travel.py').read_text()+
-                        f"\nGUEST_TRAVEL = GuestTravel(DEST.with_name('guest_travel.jsonl'), LOADER_TRIAL, reconnect={reconnect!r},cleanup={cleanup!r},keep_lan={keep_lan!r},round_trip={round_trip!r})")
+                        f"\nGUEST_TRAVEL = GuestTravel(DEST.with_name('guest_travel.jsonl'), LOADER_TRIAL, "
+                        f"reconnect={reconnect!r},cleanup={cleanup!r},keep_lan={keep_lan!r},round_trip={round_trip!r},"
+                        f"lan_ip={bool(lan_ip and round_trip)!r},source_cleanup={source_cleanup!r},"
+                        f"purge_window={purge_window!r},native_rejoin={native_rejoin!r},recover_dust={recover_dust!r})")
             sensor=runtime/'travel.py'
             if mode=='steam-travel':
                 source=source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL']))
