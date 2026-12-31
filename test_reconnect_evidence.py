@@ -1,8 +1,15 @@
 """Synthetic interrupted and rejoined sessions. No game, saves or network."""
 
+import contextlib
+import io
+import json
+import runpy
+import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from reconnect_evidence import rejoined, sustained, timeline
+from reconnect_evidence import rejoined, roundtrip_timeline, sustained, timeline
 from test_guest_travel_evidence import AIR, DUST, step, tick
 
 
@@ -192,3 +199,112 @@ class ReconnectEvidence(unittest.TestCase):
         self.assertTrue(verify(monitor))
         for change in (dict(ended=True), dict(waiting=True), dict(game_state=2), dict(gri_state=0)):
             self.assertFalse(verify(dict(monitor, **change)))
+
+    def roundtrip(self):
+        returning = [
+            step('armed', 2, AIR, 107), step('queued', 2, AIR, 109),
+            step('departure', 2, AIR, 110),
+            dict(step('reopen', 2, DUST, 116), verified=True, stations=73,
+                 missions=287, local=0, players=0),
+            step('confirmed', 2, DUST, 124, 11), step('confirmed', 2, DUST, 127, 14),
+            step('settled', 2, DUST, 127.01), step('stable', 2, DUST, 202, 89)]
+        worlds = self.watch + [
+            tick(105, AIR, 92), tick(108, AIR, 95),
+            tick(111, AIR, 98, players=0, event='WillowGame.WillowCoopGameInfo:Logout'),
+            tick(114, 'Interlude_P', 1, players=0, identities=0),
+            tick(117, DUST, 4, players=0, identities=0, event='begin/Engine.GameInfo:PreLogin'),
+            tick(118, DUST, 5, players=0, event='Engine.GameInfo:Login')]
+        worlds += login(119, DUST, 6) + [tick(122, DUST, 9), tick(125, DUST, 12)]
+        worlds += [tick(127+t, DUST, 14+t) for t in range(3, 76, 3)]
+        return self.stable + returning, worlds
+
+    def test_roundtrip_reuses_only_one_shared_login_and_allows_final_logout(self):
+        rows, worlds = self.roundtrip()
+        worlds.append(tick(203, DUST, 90, players=0, event='WillowGame.WillowCoopGameInfo:Logout'))
+        result = roundtrip_timeline(tuple(rows), tuple(worlds))
+        self.assertTrue(result['rejoined'])
+        self.assertTrue(result['sustained'])
+        self.assertEqual(result['outbound'], timeline(self.stable, worlds))
+        self.assertEqual(result['outbound']['connected_for'], 91.98)
+        self.assertEqual(result['inbound'], dict(rejoined=True, sustained=True, reopen_after=6,
+                                                equipped_after=14, login_after=9.02,
+                                                map_at_logout=90, connected_for=83.98))
+        self.assertFalse(rejoined(rows, worlds))
+
+    def test_roundtrip_same_tick_activation_and_cli_partial_results(self):
+        rows, worlds = self.roundtrip()
+        rows[-8] = dict(rows[-8], wall=rows[-9]['wall'])
+        def cli(travel, *args):
+            logs = {'world': worlds, 'guest_travel': travel}
+            observer = SimpleNamespace(observations=lambda path: logs[path.stem])
+            output = io.StringIO()
+            with patch.dict(sys.modules, steam_session=observer), contextlib.redirect_stdout(output), \
+                    patch.object(sys, 'argv', ['reconnect_evidence', *args, 'observer']):
+                runpy.run_module('reconnect_evidence', run_name='__main__')
+            return json.loads(output.getvalue())
+
+        self.assertTrue(cli(rows)['inbound']['sustained'])
+        self.assertTrue(cli(self.stable)['sustained'])
+        partial = cli(self.stable, '--roundtrip')
+        self.assertTrue(partial['outbound']['sustained'])
+        self.assertFalse(partial['rejoined'])
+        self.assertFalse(partial['sustained'])
+
+    def test_roundtrip_reports_partial_without_reusing_first_stable(self):
+        rows, worlds = self.roundtrip()
+        for travel in (self.stable, rows[:-4], rows[:-4] + [dict(event='failed', leg=2)]):
+            result = roundtrip_timeline(travel, worlds)
+            self.assertTrue(result['outbound']['sustained'])
+            self.assertEqual(result['inbound'], dict(rejoined=False, sustained=False))
+            self.assertFalse(result['rejoined'])
+            self.assertFalse(result['sustained'])
+        for travel, samples in ((rows[:-1], worlds), (rows, worlds[:-1]),
+                                (rows[:-1] + [dict(rows[-1], seconds=88.99)], worlds),
+                                (rows[:-1] + [dict(rows[-1], wall=201.99)], worlds)):
+            result = roundtrip_timeline(travel, samples)
+            self.assertTrue(result['rejoined'])
+            self.assertTrue(result['outbound']['sustained'])
+            self.assertFalse(result['inbound']['sustained'])
+            self.assertFalse(result['sustained'])
+
+    def test_roundtrip_requires_stable_before_return_and_its_own_character(self):
+        rows, worlds = self.roundtrip()
+        for index, fields in ((-9, dict(seconds=88.9)), (-8, dict(wall=101.99)),
+                              (-7, dict(leg=1)), (-6, dict(world=DUST)), (-5, dict(players=1)),
+                              (-4, dict(level=1)), (-3, dict(equipped=False))):
+            with self.subTest(index=index, fields=fields):
+                bad = rows.copy()
+                bad[index] = dict(rows[index], **fields)
+                self.assertFalse(roundtrip_timeline(bad, worlds)['rejoined'])
+        for i in (0, len(self.stable) - 1, len(self.stable)):
+            self.assertFalse(roundtrip_timeline(rows[:i] + rows[i+1:], worlds)['rejoined'])
+        for bad in (None, {}, [None], [dict()]):
+            self.assertFalse(roundtrip_timeline(bad, worlds)['rejoined'])
+            self.assertFalse(roundtrip_timeline(rows, bad)['rejoined'])
+
+    def test_roundtrip_rejects_replacement_and_interruption_between_legs(self):
+        rows, worlds = self.roundtrip()
+        for gap in (login(104, AIR, 91), [tick(104, AIR, 91, event='Engine.GameInfo:Logout')],
+                    [tick(104, AIR, 91, event='Engine.GameInfo:RestartPlayer')],
+                    [tick(104, AIR, 91, players=2)], [tick(104, AIR, 91, local=1)],
+                    [tick(104, AIR, 2)], [dict(event='init')]):
+            with self.subTest(gap=gap):
+                result = roundtrip_timeline(rows, self.watch + gap + worlds[len(self.watch):])
+                self.assertFalse(result['rejoined'])
+                self.assertFalse(result['inbound']['rejoined'])
+        for event in ('PreLogin', 'Login', 'PostLogin'):
+            late = tick(116, DUST, 3, players=0, event='Engine.GameInfo:' + event)
+            at = next(i for i, row in enumerate(worlds) if row.get('wall') == 117)
+            self.assertFalse(roundtrip_timeline(rows, worlds[:at] + [late] + worlds[at:])['rejoined'])
+
+    def test_roundtrip_requires_continuous_second_world(self):
+        rows, worlds = self.roundtrip()
+        for change in (dict(event='Engine.GameInfo:Logout'), dict(local=1), dict(identities=2),
+                       dict(world=AIR), dict(seconds=3), dict(players=0)):
+            with self.subTest(change=change):
+                samples = worlds.copy()
+                samples[-12] = dict(worlds[-12], **change)
+                result = roundtrip_timeline(rows, samples)
+                self.assertTrue(result['rejoined'])
+                self.assertTrue(result['outbound']['sustained'])
+                self.assertFalse(result['sustained'])

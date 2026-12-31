@@ -5,6 +5,7 @@ import time
 if 'lt_package' not in globals():
     from discovery import flags,lan_campaign_readback
     from loader_trial import lt_air_layers,lt_package,lt_stations,lt_empty
+    from play_probe import gp_timer
     from init_watch import (iw_get,iw_route,iw_func,iw_params,iw_call,iw_start_pair,
                             iw_remote_pri,iw_character,iw_scalar)
 
@@ -57,9 +58,28 @@ def gt_match(method,obj,args,pc,station):
     return name in (str(station.Name).casefold(),iw_route(station).casefold())
 
 
+def gt_layers(world,package):
+    """Only the six gameplay layers of the destination. Leave physics alone."""
+    if package=='sanctuaryair_p':return lt_air_layers(world)
+    if package!='interlude_p' or len(world.StreamingLevels)!=7:
+        raise ValueError('Unexpected return world')
+    names={'interlude_'+n for n in ('audio','combat','dynamic','skybox','light','fx')}
+    layers=[]
+    for level in world.StreamingLevels:
+        if level is None:continue
+        key=str(level.PackageName).casefold()
+        if key not in names:continue
+        if level.bIsRequestingUnloadAndRemoval is not False:
+            raise ValueError('Unloading return layer')
+        names.remove(key)
+        layers.append(level)
+    if names:raise ValueError('Incomplete return world')
+    return layers
+
+
 class GuestTravel:
-    """Hold only simple values across the seamless world boundary."""
-    def __init__(self,path,loader,*,protect=True,reconnect=False,cleanup=False,keep_lan=False):
+    """Hold only simple values across each world boundary."""
+    def __init__(self,path,loader,*,protect=True,reconnect=False,cleanup=False,keep_lan=False,round_trip=False):
         if not loader.complete or not loader.stations or len(loader.stations)!=73:
             raise ValueError('Travel requires a completed world')
         self.path=path
@@ -69,6 +89,10 @@ class GuestTravel:
         self.cleanup=cleanup
         if keep_lan and not (loader.route and reconnect):raise ValueError('Only for the empty reconnect trial')
         self.keep_lan=keep_lan
+        if round_trip and not (reconnect and cleanup and (not loader.route or keep_lan)):
+            raise ValueError('Round trip requires cleanup and an active LAN session')
+        self.round_trip=round_trip
+        self.return_ready=False
         self.cleanup_requested=False
         self.protect=protect and not reconnect
         self.seed=loader.seed
@@ -76,6 +100,7 @@ class GuestTravel:
         self.phase='new'
         self.leg=1
         self.departed=False
+        self.started_legs=0
         self.busy=False
         self.events=0
         self.last_state=None
@@ -84,7 +109,7 @@ class GuestTravel:
         self.stable=False
 
     def emit(self,event,**row):
-        if self.events>=400:return
+        if self.events>=(700 if self.round_trip else 400):return
         self.events+=1
         with self.path.open('a',encoding='utf-8') as fp:
             fp.write(json.dumps(dict(wall=round(time.monotonic(),3),leg=self.leg,
@@ -125,7 +150,8 @@ class GuestTravel:
         self.phase='dry' if self.loader.route else 'waiting'
         self.emit('registered',guards=sum(k in paths for k in GT_GUARDS),
                   seamless=iw_scalar(iw_get(world.Game,'bUseSeamlessTravel')),
-                  world='interlude_p',empty=self.loader.route,protected=self.protect,reconnect=self.reconnect)
+                  world='interlude_p',empty=self.loader.route,protected=self.protect,reconnect=self.reconnect,
+                  round_trip=self.round_trip)
 
     def observe_transition(self,world,api):
         # Record phase and dispatch only. Never read a URL, actor list, save
@@ -163,7 +189,7 @@ class GuestTravel:
             if not self.departed:return
             try:
                 w=obj.WorldInfo
-                if lt_package(w)=='sanctuaryair_p':
+                if lt_package(w)==GT_MAPS[self.leg].lower():
                     self.emit('leaving',method=name,seconds=round(w.TimeSeconds,3),
                               returning=iw_scalar(iw_get(obj,'bReturningToMenu')))
             except Exception:pass
@@ -187,7 +213,9 @@ class GuestTravel:
     def change_map(self,world,destination):
         if destination not in GT_MAPS:raise ValueError('Unlisted map')
         if self.reconnect:
-            if (self.leg!=1 or destination!='SanctuaryAir_P' or world.Game.bUseSeamlessTravel is not True):
+            if (self.leg not in (1,2) or (self.leg==2 and not (self.round_trip and self.return_ready))
+                    or destination!=GT_MAPS[self.leg] or lt_package(world)!=GT_MAPS[self.leg-1].lower()
+                    or world.Game.bUseSeamlessTravel is not True):
                 return self.stop('invalid_restart')
             world.Game.bUseSeamlessTravel=False
             if world.Game.bUseSeamlessTravel is not False:return self.stop('restart_unavailable')
@@ -248,7 +276,8 @@ class GuestTravel:
         return ok
 
     def health(self,world,engine):
-        if lt_package(world)!='sanctuaryair_p':return
+        package=GT_MAPS[self.leg].lower()
+        if lt_package(world)!=package:return
         now=time.monotonic()
         if now-self.last_health<2:return
         self.last_health=now
@@ -262,27 +291,48 @@ class GuestTravel:
                 if key not in ('Game','GameSession'):key='Game'
                 settings=info.GetGameSettings(key)
             except Exception:pass
-        row=dict(world='sanctuaryair_p',seconds=seconds,local=len(engine.GamePlayers),players=game.NumPlayers)
+        row=dict(world=package,seconds=seconds,local=len(engine.GamePlayers),players=game.NumPlayers)
         self.emit('monitor',**row,lan=iw_scalar(iw_get(settings,'bIsLanMatch')),
                   purge_age=iw_scalar(iw_get(engine,'TimeSinceLastPendingKillPurge')),
                   session=settings is not None,ended=iw_scalar(iw_get(world,'bGameEnded')),
                   waiting=iw_scalar(iw_get(game,'bWaitingToStartMatch')),**iw_start_pair(world))
         if self.loader.route:
             if seconds<80:return
-            if (not self.world_ok(world,engine) or not lt_empty(world,engine,self.seed,'sanctuaryair_p')
+            if (not self.world_ok(world,engine) or not lt_empty(world,engine,self.seed,package)
                     or iw_start_pair(world)!=dict(game_state=2,gri_state=2) or not self.verify(world)
-                    or any(layer.bIsVisible is not True for layer in lt_air_layers(world))):
+                    or not self.layers_live(world,package)):
                 return self.stop('empty_session_lost')
             if self.keep_lan and not self.lan_verified(world,'retained'):return self.stop('lan_lost')
             self.stable=True
             self.emit('empty_stable',**row,stations=73,missions=287,verified=True)
-            return
+            return self.enable_return(world,package)
         if now-self.settled_at<76 or seconds-self.settled_seconds<76 or game.NumPlayers!=1:return
         pc=self.guest(world,engine)
-        if (pc is None or pc.Pawn.Weapon is None or not self.verify(world)
-                or any(layer.bIsVisible is not True for layer in lt_air_layers(world))):return
+        if pc is None or pc.Pawn.Weapon is None or not self.verify(world) or not self.layers_live(world,package):return
         self.stable=True
         self.emit('stable',**row,stations=73,missions=287,verified=True,level=51,equipped=True)
+        self.enable_return(world,package)
+
+    def layers_live(self,world,package):
+        layers=gt_layers(world,package)
+        return all(x.bIsVisible is True and (not self.round_trip or
+                   (x.bShouldBeVisible is True and x.LoadedLevel is not None)) for x in layers)
+
+    def enable_return(self,world,package):
+        # A second trip is permitted only after the first stability window.
+        if not self.round_trip or self.leg!=1:return
+        if (self.phase!='done' or not self.stable or self.return_ready or not self.cleanup_requested
+                or package!='sanctuaryair_p' or gt_station(self.sdk,world.GRI,'interlude') is None):
+            return self.stop('unsafe_return')
+        self.return_ready=True
+        self.leg=2
+        self.stable=False
+        if self.loader.route:
+            if not self.lan_verified(world,'departure'):return self.stop('lan_not_ready')
+            self.depart(world,package)
+        else:
+            self.phase='armed'
+            self.emit('armed',world=package)
 
     def world_ok(self,world,engine):
         gri=world.GRI
@@ -390,15 +440,32 @@ class GuestTravel:
 
     def depart(self,world,package):
         if self.protect:return self.stop('protected')
+        if self.round_trip and (self.leg not in (1,2) or self.leg!=self.started_legs+1
+                or package!=GT_MAPS[self.leg-1].lower()
+                or (self.leg==2 and not self.return_ready)):
+            return self.stop('invalid_leg')
         probe=globals().get('PLAY_PROBE')
         if probe is not None:
             if probe.ended or probe.frames or probe.origin.stack:return self.stop('active_probe')
             probe.ended=True
+            if self.round_trip:
+                probe.previous={}
+                if probe.throws is not None:
+                    probe.throws.frames.clear()
+                    probe.throws.radii.clear()
+                    probe.throws.window_left=probe.throws.window_end=0
         if globals().get('MISSION_TRACK') is not None:MISSION_TRACK.ended=True
         if globals().get('LAN') is not None:LAN.requested=None
         self.departed=True
+        self.started_legs+=1
         self.since=time.monotonic()
         self.phase='travelling'
+        self.cleanup_requested=False
+        self.shortened=False
+        self.prior_counts={}
+        self.pending=None
+        self.last_health=-100
+        self.stable=False
         self.checked_fields=False
         self.layers_requested=False
         self.first=None
@@ -408,8 +475,9 @@ class GuestTravel:
         self.change_map(world,destination)
 
     def prepare_empty(self,world,engine):
+        package=GT_MAPS[self.leg].lower()
         if (not self.reconnect or not self.cleanup or self.cleanup_requested
-                or self.phase!='reopening' or not lt_empty(world,engine,self.seed,'sanctuaryair_p')
+                or self.phase!='reopening' or not lt_empty(world,engine,self.seed,package)
                 or iw_start_pair(world)!=dict(game_state=2,gri_state=2)):
             return self.stop('unsafe_cleanup')
         fn=iw_func(world,'ForceGarbageCollection')
@@ -420,11 +488,11 @@ class GuestTravel:
             return self.stop('cleanup_signature')
         self.cleanup_requested=True
         world.ForceGarbageCollection(True)
-        self.emit('cleanup_requested',world='sanctuaryair_p',seconds=round(world.TimeSeconds,3),
+        self.emit('cleanup_requested',world=package,seconds=round(world.TimeSeconds,3),
                   players=0,local=0,purge_age=iw_scalar(iw_get(engine,'TimeSinceLastPendingKillPurge')))
 
     def reopen(self,world,engine,package):
-        if package!='sanctuaryair_p' or not lt_empty(world,engine,self.seed,package):
+        if package!=GT_MAPS[self.leg].lower() or not lt_empty(world,engine,self.seed,package):
             return self.stop('not_empty')
         if self.phase=='reopening':
             if time.monotonic()-self.restored<4:return
@@ -472,18 +540,18 @@ class GuestTravel:
         gri=world.GRI
         tracker=gri.MissionTracker
         requested=[x for x in world.StreamingLevels if iw_get(x,'bShouldBeVisible') is True]
-        if package=='sanctuaryair_p':
+        if package=='sanctuaryair_p' or self.round_trip:
             if not len(world.StreamingLevels):return
-            air=lt_air_layers(world)
+            layers=gt_layers(world,package)
             if not requested and not self.layers_requested:
-                if any(x.bIsVisible is not False for x in air):return self.stop('unexpected_visibility')
+                if any(x.bIsVisible is not False for x in layers):return self.stop('unexpected_visibility')
                 self.layers_requested=True
-                for layer in air:
+                for layer in layers:
                     layer.bShouldBeLoaded=True
                     layer.bShouldBeVisible=True
-                self.emit('layers',count=len(air))
+                self.emit('layers',count=len(layers))
                 return
-            if any(x.bShouldBeVisible is not True for x in air):return
+            if any(x.bShouldBeVisible is not True for x in layers):return
         if len(requested)!=6 or any(x.LoadedLevel is None or x.bIsVisible is not True for x in requested):return
         if self.phase=='travelling':
             mode=int(gri.GetCurrPlaythrough())

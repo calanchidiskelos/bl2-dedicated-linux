@@ -52,6 +52,10 @@ if 'BL2_JOIN_FLOW' in os.environ:
          and all(os.environ.get(key)=='1' for key in ('BL2_PRIVATE_BROADCAST','BL2_DISCOVERY',
                  'BL2_DLC_TRACE','BL2_WORLD_SEED','BL2_BEFORE_TRAVEL','BL2_INIT_COMPATIBILITY'))
          and 'BL2_REFRESH_CONTENT' not in os.environ,'Invalid join observation')
+if 'BL2_ROUND_TRIP' in os.environ:
+    need(all(os.environ.get(k)=='1' for k in ('BL2_ROUND_TRIP','BL2_RECONNECT','BL2_EMPTY_CLEANUP'))
+         and ('BL2_ROUTE_CHECK' not in os.environ or os.environ.get('BL2_EMPTY_LAN_CHECK')=='1'),
+         'Invalid round trip')
 if 'BL2_EMPTY_LAN_CHECK' in os.environ:
     need(os.environ.get('BL2_RECONNECT')=='1' and os.environ.get('BL2_EMPTY_LAN_CHECK')=='1'
          and os.environ.get('BL2_ROUTE_CHECK')=='1' and not Path('/run/bl2-peer').exists(),

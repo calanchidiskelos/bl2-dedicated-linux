@@ -245,6 +245,178 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(self.t.emit.call_args.args[0],'empty_stable')
             self.t.verify.assert_called_once()
 
+    def test_round_trip_requires_hard_travel_cleanup_and_empty_session_check(self):
+        for route,reconnect,cleanup,keep in ((False,False,False,False),(False,True,False,False),
+                                             (True,True,True,False),(False,True,True,True)):
+            self.loader.route=route
+            with self.assertRaises(ValueError):
+                gt.GuestTravel(self.t.path,self.loader,round_trip=True,reconnect=reconnect,
+                               cleanup=cleanup,keep_lan=keep)
+
+    def test_return_requires_six_exact_interlude_layers(self):
+        layers=[Obj(PackageName='Interlude_'+n,bIsRequestingUnloadAndRemoval=False)
+                for n in ('Audio','Combat','Dynamic','Skybox','Light','FX','Px')]
+        self.w.StreamingLevels=layers
+        self.assertEqual(gt.gt_layers(self.w,'interlude_p'),layers[:6])
+        for bad in [layers[:5]+[layers[0],layers[-1]],layers[:6],layers[1:]+[None]]:
+            with self.assertRaises(ValueError):
+                gt.gt_layers(Obj(StreamingLevels=bad),'interlude_p')
+        layers[0].bIsRequestingUnloadAndRemoval=True
+        with self.assertRaises(ValueError):
+            gt.gt_layers(self.w,'interlude_p')
+
+    def test_round_trip_empty_and_connected(self):
+        for guest in (False,True):
+            with self.subTest(guest=guest):
+                self.simulate_round_trip(guest)
+
+    def simulate_round_trip(self,guest):
+        clock=100
+        self.loader.route=not guest
+        self.loader.seed.watch=Obj(guest_counts={})
+        trial=gt.GuestTravel(self.t.path,self.loader,reconnect=True,cleanup=True,
+                             keep_lan=not guest,round_trip=True)
+        trial.phase='armed' if guest else 'dry'
+        trial.world_ok=Mock(return_value=True)
+        trial.guest=Mock(return_value=self.pc)
+        trial.describe=Mock()
+        trial.seed.apply=Mock()
+        trial.seed.verified=True
+        trial.verify=Mock(return_value=True)
+        rows=[]
+        trial.emit=lambda event,**row:rows.append(dict(event=event,leg=trial.leg,**row))
+        def verify_lan(w,stage):
+            trial.emit('lan_check',world=gt.lt_package(w),stage=stage)
+            return True
+        trial.lan_verified=verify_lan
+        station=Obj(Name='Interlude',Class=Obj(Name='FastTravelStationDefinition'),bSendOnly=False,
+                    _path_name=lambda:'GD_FastTravelStations.Interlude.Interlude')
+        self.sdk.find_all.return_value=[self.station,station]
+        self.gri.FastTravelLocations=['Sanctuary','Interlude']+list(range(71))
+        self.game.NumPlayers=int(guest)
+        self.game.bUseSeamlessTravel=True
+        self.game.SetStartGameTimer=Mock()
+        self.game.CharacterSelectQuickStartTimeInSeconds=5
+        self.w.ServerTravel.reset_mock()
+        self.w.TimeSeconds=10
+        self.w._path_name=lambda:'Interlude_P.TheWorld'
+        self.w.ForceGarbageCollection=Mock()
+        self.gri.GetCurrPlaythrough=lambda:2
+        self.pc.Pawn=Obj(Weapon=object(),GetExpLevel=lambda:51)
+        self.gri.PRIArray[0].ExpLevel=51
+        self.gri.MissionTracker=Obj(GetActiveMission=lambda:None,bDataValidated=False,MissionList=[1]*287)
+        def advance():
+            self.game.StartGameState+=1
+            self.gri.StartGameState+=1
+        self.game.UpdateStartGameState=advance
+        def function(obj,name):
+            if name=='ForceGarbageCollection':
+                return Obj(_path_name=lambda:'Engine.WorldInfo:ForceGarbageCollection',
+                           _properties=lambda:[Obj(Name='bFullPurge',Class=Obj(Name='BoolProperty'),PropertyFlags=128)])
+            self.assertEqual(name,'UpdateStartGameState')
+            return Obj(_path_name=lambda:'WillowGame.WillowGameInfo:UpdateStartGameState',
+                       FunctionFlags=0x20002,_properties=lambda:[])
+        engine=Obj(GamePlayers=[])
+        probe=Obj(ended=False,frames=[],origin=Obj(stack=[]),previous={'old':1},
+                  throws=Obj(frames=[],radii=[],window_left=3,window_end=9)) if guest else None
+        def timer():
+            trial.poll(self.w,engine,'Engine.GameInfo:Timer')
+        def send(definition):
+            signal=trial.callback('ServerTeleportPlayerToStation')(self.pc,Obj(StationDefinition=definition),None,None)
+            self.assertIs(signal,self.block)
+        def empty(w,e,seed,package):
+            return not w.Game.NumPlayers and gt.lt_package(w)==package
+        with patch.object(gt,'PLAY_PROBE',probe,create=True),patch.object(gt,'lt_empty',side_effect=empty), \
+                patch.object(gt,'iw_func',side_effect=function),patch.object(gt,'lt_stations',return_value=True) as stations, \
+                patch.object(gt,'gp_timer',return_value=True),patch.object(gt,'iw_remote_pri',return_value=self.gri.PRIArray[0]), \
+                patch.object(gt.time,'monotonic',side_effect=lambda:clock):
+            if guest:
+                send(self.station)
+                timer()
+            else:
+                # The initial departure is requested by LoaderTrial.next_leg.
+                self.assertTrue(trial.lan_verified(self.w,'departure'))
+                trial.depart(self.w,'interlude_p')
+            for leg,target in enumerate(('SanctuaryAir_P','Interlude_P'),1):
+                self.assertEqual((trial.leg,trial.phase),(leg,'travelling'))
+                self.assertFalse(trial.cleanup_requested)
+                self.assertFalse(trial.shortened)
+                self.assertFalse(trial.stable)
+                self.assertFalse(self.game.bUseSeamlessTravel)
+                self.assertEqual(self.w.ServerTravel.call_count,leg)
+                self.w.ServerTravel.assert_called_with(target+'?dedicated=true?bIsLanMatch=true?MaxPlayers=1',False,False)
+                if guest:
+                    self.assertTrue(probe.ended)
+                    self.assertFalse(probe.previous)
+                    self.assertEqual(probe.throws.window_left,0)
+                self.w._path_name=lambda:target+'.TheWorld'
+                self.w.TimeSeconds=5
+                self.game.NumPlayers=0
+                self.game.StartGameState=self.gri.StartGameState=0
+                self.game.bUseSeamlessTravel=True
+                names=['Audio','Combat','Dynamic','Light','FX','Side' if leg==1 else 'Skybox','Px']
+                self.w.StreamingLevels=[Obj(PackageName=target[:-2]+'_'+n,bIsRequestingUnloadAndRemoval=False,
+                    bShouldBeLoaded=False,bShouldBeVisible=False,bIsVisible=False,LoadedLevel=None) for n in names]
+                clock+=5
+                timer()
+                for layer in self.w.StreamingLevels[:-1]:
+                    self.assertTrue(layer.bShouldBeLoaded and layer.bShouldBeVisible)
+                    layer.LoadedLevel=object()
+                    layer.bIsVisible=True
+                self.assertFalse(self.w.StreamingLevels[-1].bShouldBeLoaded)
+                timer()
+                self.assertEqual(trial.phase,'reopening')
+                self.assertTrue(trial.cleanup_requested)
+                self.assertEqual(self.w.ForceGarbageCollection.call_count,leg)
+                self.assertEqual(trial.seed.apply.call_count,leg)
+                self.assertEqual(stations.call_count,leg)
+                clock+=5
+                timer()
+                if guest:
+                    self.assertEqual(trial.phase,'rejoining')
+                    self.game.NumPlayers=1
+                    timer()
+                    self.assertEqual(self.game.SetStartGameTimer.call_count,leg)
+                    self.assertIsNone(trial.first)
+                    for name in ('ApplyPlayerSaveGameData','ApplyInventorySaveGameData','ApplyWeaponSaveGameData'):
+                        trial.seed.watch.guest_counts[name]=leg
+                    timer()
+                    clock+=5
+                    self.w.TimeSeconds+=5
+                    timer()
+                    self.assertFalse(probe.ended)
+                    send(station)
+                self.assertEqual(trial.phase,'done')
+                self.assertEqual(trial.leg,leg)
+                clock+=70
+                self.w.TimeSeconds=79
+                timer()
+                self.assertFalse(trial.stable)
+                self.assertEqual(self.w.ServerTravel.call_count,leg)
+                clock+=10
+                self.w.TimeSeconds=90
+                timer()
+                if guest and leg==1:
+                    self.assertEqual((trial.phase,trial.leg),('armed',2))
+                    send(self.station)
+                    self.assertEqual(trial.phase,'armed')
+                    send(station)
+                    self.assertEqual(trial.phase,'queued')
+                    timer()
+            self.assertTrue(trial.stable)
+            send(self.station)
+            timer()
+            self.assertEqual((trial.phase,trial.leg),('done',2))
+            self.assertEqual(self.w.ServerTravel.call_count,2)
+        for event in ('departure','cleanup_requested','reopen','stable' if guest else 'empty_stable'):
+            self.assertEqual([r['leg'] for r in rows if r['event']==event],[1,2])
+        if guest:
+            self.assertEqual([(r['leg'],r['world']) for r in rows if r['event']=='armed'],[(2,'sanctuaryair_p')])
+            self.assertEqual([r['leg'] for r in rows if r['event']=='confirmed'],[1,1,2,2])
+        else:
+            self.assertEqual([(r['leg'],r['stage']) for r in rows if r['event']=='lan_check'],
+                             [(i,s) for i in (1,2) for s in ('departure','reopen','retained')])
+
     def test_sustained_requires_both_clocks_and_equipment(self):
         self.t.reconnect=True
         self.t.phase='done'

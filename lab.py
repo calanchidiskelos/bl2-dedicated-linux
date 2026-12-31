@@ -39,6 +39,7 @@ def main():
     cli.add_argument('--guest-travel',action='store_true',help='Check the two fixed terminal destinations or observe blocked guest requests')
     cli.add_argument('--loader-transition',action='store_true',help='Use Loader as the isolated intermediate map for the terminal test')
     cli.add_argument('--terminal-reconnect',action='store_true',help='One non-seamless trip to Sanctuary with a fresh admission')
+    cli.add_argument('--round-trip',action='store_true',help='Allow one return to The Dust after a stable stay in Sanctuary')
     cli.add_argument('--cleanup-before-rejoin',action='store_true',help='Request one stock garbage collection in the empty destination')
     cli.add_argument('--empty-lan-check',action='store_true',help='Verify one isolated game session through empty world replacement')
     cli.add_argument('--refresh-dynamic',action='store_true',help='Empty completed world only. Reattach the loaded Dynamic layer after the journal')
@@ -59,6 +60,9 @@ def main():
     if opt.garage_check:opt.garage_event=True
     need(not opt.loader_transition or opt.guest_travel,'The transition experiment requires --guest-travel')
     need(not opt.cleanup_before_rejoin or opt.terminal_reconnect,'Cleanup requires --terminal-reconnect')
+    need(not opt.round_trip or (opt.terminal_reconnect and opt.cleanup_before_rejoin
+         and (not opt.route_check or opt.empty_lan_check)),
+         'Round trip requires reconnect, cleanup and LAN retention on an empty route')
     need(not opt.empty_lan_check or (opt.route_check and opt.terminal_reconnect),
          'LAN retention requires an empty reconnect route')
     need(not opt.terminal_reconnect or (opt.guest_travel and not opt.loader_transition),
@@ -217,6 +221,7 @@ def main():
             if opt.loader_transition:env['BL2_LOADER_TRANSITION']='1'
             if opt.terminal_reconnect:
                 env['BL2_RECONNECT']='1'
+                if opt.round_trip:env['BL2_ROUND_TRIP']='1'
                 if opt.cleanup_before_rejoin:env['BL2_EMPTY_CLEANUP']='1'
                 if opt.empty_lan_check:env['BL2_EMPTY_LAN_CHECK']='1'
                 if opt.campaign_guest:bind(HERE/'reconnect_evidence.py','/reconnect_evidence.py')
@@ -265,7 +270,7 @@ def main():
     run=['/usr/bin/systemd-run','--user','--scope','--unit=bl2-dedicated-lab',
          '--property=CPUQuota='+('200%' if steam else '100%'),'--property=CPUWeight=10','--property=IOWeight=10',
          '--property=MemoryMax='+('4096M' if steam else '2048M'),'--property=MemorySwapMax=0','--property=TasksMax=720',
-         '/usr/bin/timeout','--kill-after=4s','2280s' if opt.listen_guest else '860s' if opt.guest else '420s' if opt.listing_only else '330s' if opt.menu_view or opt.terminal_reconnect else '250s' if steam else '145s',*cmd]
+         '/usr/bin/timeout','--kill-after=4s','2280s' if opt.listen_guest else '860s' if opt.guest else '450s' if opt.round_trip else '420s' if opt.listing_only else '330s' if opt.menu_view or opt.terminal_reconnect else '250s' if steam else '145s',*cmd]
     return subprocess.run(run,stdin=subprocess.DEVNULL).returncode
 if __name__=='__main__':
     sys.path.insert(0,str(HERE))

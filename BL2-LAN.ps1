@@ -8,10 +8,13 @@
     .\BL2-LAN.ps1 -Login uculu@alias -Port 2222
 .EXAMPLE
     .\BL2-LAN.ps1 -Login uculu@alias -Reconnect
+.EXAMPLE
+    .\BL2-LAN.ps1 -Login uculu@alias -Reconnect -RoundTrip
 .NOTES
     Usare una console Windows interattiva e un host SSH gia' verificato.
     Avviare il gioco normalmente con SHiFT. Attendere prima della ricerca LAN.
     -Reconnect consente un solo cambio di porta del medesimo gioco dopo il viaggio.
+    Con -Reconnect -RoundTrip si autorizza anche il ritorno dopo uno scambio di gioco.
     Ctrl+C interrompe la prova. Il limite complessivo e' di 12 minuti.
 #>
 [CmdletBinding()]
@@ -23,11 +26,17 @@ param(
     [ValidatePattern('\A[1-9][0-9]{0,4}\z')]
     [string] $Port,
 
-    [switch] $Reconnect
+    [switch] $Reconnect,
+
+    [switch] $RoundTrip
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($RoundTrip -and -not $Reconnect) {
+    throw 'Per il ritorno specificare sia -Reconnect sia -RoundTrip.'
+}
+$maxHandoffs = if ($RoundTrip) { 2 } else { 1 }
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'Questo client richiede Windows.'
 }
@@ -112,10 +121,10 @@ function Test-GamePort([int] $Number) {
 
 # Il limite parte dall'ultimo pacchetto del PC. Risposte tardive e reset
 # ripetuti non possono prolungarlo. La sessione SSH rimane la stessa.
-$handoff = @{ Until = 0.0; LastSend = 0.0; Used = $false }
+$handoff = @{ Until = 0.0; LastSend = 0.0; Used = 0; Sent = 0L; Received = 0L }
 function Test-ReconnectWindow {
-    return ($Reconnect -and -not $handoff.Used -and $null -ne $peer -and
-        $sent -gt 0 -and $received -gt 0 -and -not $game.HasExited -and
+    return ($Reconnect -and $handoff.Used -lt $maxHandoffs -and $null -ne $peer -and
+        $sent -gt $handoff.Sent -and $received -gt $handoff.Received -and -not $game.HasExited -and
         $clock.Elapsed.TotalSeconds -lt ($handoff.LastSend + 40) -and
         $clock.Elapsed.TotalSeconds -lt 715)
 }
@@ -368,7 +377,11 @@ try {
                 if ($valid) {
                     $cache.Remove($peer.Port)
                     $cache.Remove($source.Port)
-                    $handoff.Used = $true
+                    # Anche il ritorno richiede uno scambio in entrambe le
+                    # direzioni sulla porta appena convalidata.
+                    $handoff.Used++
+                    $handoff.Sent = $sent
+                    $handoff.Received = $received
                     $handoff.Until = 0.0
                     $peer = $source
                     Write-Host 'Nuova porta di BL2 verificata. Inoltro ripreso.'

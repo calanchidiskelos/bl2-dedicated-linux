@@ -1,10 +1,8 @@
-"""Verify a one-slot, non-seamless Dust to Sanctuary rejoin from two logs."""
+"""Verify one-slot, non-seamless rejoins between Dust and Sanctuary from two logs."""
 
-from guest_travel_evidence import _counts, _live, _time, _LIFECYCLE, _LOGIN, _STARTUP
+from guest_travel_evidence import _counts, _live, _time, _LIFECYCLE, _LOGIN, _ROUTE, _STARTUP
 
 
-_DUST = 'interlude_p'
-_AIR = 'sanctuaryair_p'
 _ORDER = ('armed', 'queued', 'departure', 'reopen', 'confirmed', 'confirmed')
 # sensor.py normally emits every 2.5 to 3 seconds after startup.
 _MAX_GAP = 10
@@ -12,8 +10,9 @@ _INTERRUPT = _LIFECYCLE + (':RestartPlayer', ':InitGame', ':StartMatch',
                              ':PreCommitMapChange', ':PostCommitMapChange')
 
 
-def _window(travel):
-    """Return wall-clock boundaries only for a complete, verified first trip."""
+def _window(travel, leg=1):
+    """Return wall-clock boundaries only for a complete, verified leg."""
+    source, target = _ROUTE[leg - 1:leg + 1]
     events = []
     for row in travel:
         if not isinstance(row, dict) or 'error' in row:
@@ -24,8 +23,8 @@ def _window(travel):
         if event not in _ORDER:
             continue
         index = len(events)
-        if (index >= len(_ORDER) or event != _ORDER[index] or not _counts(row, leg=1)
-                or row.get('world') != (_DUST if index < 3 else _AIR)
+        if (index >= len(_ORDER) or event != _ORDER[index] or not _counts(row, leg=leg)
+                or row.get('world') != (source if index < 3 else target)
                 or not _time(row.get('wall')) or (events and row['wall'] < events[-1]['wall'])):
             return None
         if event in ('reopen', 'confirmed'):
@@ -45,20 +44,22 @@ def _window(travel):
     return armed, departure, reopen, first, last
 
 
-def rejoined(travel, worlds):
+def rejoined(travel, worlds, *, leg=1):
     """Prove two logins and a live guest after reopening, without reading IDs."""
-    if not isinstance(travel, (list, tuple)) or not isinstance(worlds, (list, tuple)):
+    if (type(leg) is not int or leg not in (1, 2)
+            or not isinstance(travel, (list, tuple)) or not isinstance(worlds, (list, tuple))):
         return False
-    window = _window(travel)
+    window = _window(travel, leg)
     if window is None:
         return False
     armed, departure, reopen, first, end = window
+    source, target = _ROUTE[leg - 1:leg + 1]
     logins = 0
     nested = ()
     previous_wall = -1
     last_seconds = first_tick = first_wall = None
     advancing = False
-    in_air = False
+    arrived = False
     for row in worlds:
         if not isinstance(row, dict) or not isinstance(row.get('event'), str):
             return False
@@ -85,8 +86,8 @@ def rejoined(travel, worlds):
             if nested and event == nested[0] and package == login_world:
                 if row['seconds'] != last_seconds:
                     return False
-            elif ((logins == 0 and package == _DUST and wall <= armed)
-                  or (logins == 1 and package == _AIR and reopen < wall <= first)):
+            elif ((logins == 0 and package == source and wall <= armed)
+                  or (logins == 1 and package == target and reopen < wall <= first)):
                 logins += 1
                 login_world = package
                 last_seconds = row['seconds']
@@ -97,24 +98,27 @@ def rejoined(travel, worlds):
         nested = ()
         if logins == 0:
             if (row['players'] or event.endswith(':Logout')
-                    or package not in ('menumap', 'exampleentry', 'loader', _DUST)):
+                    or package not in ('menumap', 'exampleentry', 'loader', source)):
                 return False
         elif logins == 1 and wall < departure:
-            if package != _DUST or event.endswith(_LIFECYCLE) or not _live(row):
+            if package != source or event.endswith(_LIFECYCLE) or not _live(row):
                 return False
+            if leg == 2 and row['seconds'] < last_seconds:
+                return False
+            last_seconds = row['seconds']
         elif logins == 1:
             # Logout may be emitted while the old world is being dismantled.
             # Reopening is a new admission, never an inherited controller.
-            if package == _AIR:
-                in_air = True
+            if package == target:
+                arrived = True
                 if row['players'] or event.endswith(':Logout'):
                     return False
-            elif in_air or wall >= reopen or package not in (_DUST, 'loader', 'exampleentry'):
+            elif arrived or wall >= reopen or package not in (source, 'loader', 'exampleentry'):
                 return False
             if wall <= reopen and event.endswith((':PreLogin', ':Login', ':PostLogin')):
                 return False
         else:
-            if (package != _AIR or event.endswith(_LIFECYCLE) or not _live(row)
+            if (package != target or event.endswith(_LIFECYCLE) or not _live(row)
                     or row['seconds'] < last_seconds):
                 return False
             last_seconds = row['seconds']
@@ -126,18 +130,19 @@ def rejoined(travel, worlds):
     return advancing
 
 
-def sustained(travel, worlds, seconds=75):
+def sustained(travel, worlds, seconds=75, *, leg=1):
     """Verify uninterrupted simulation for the requested time after the second confirmation."""
-    if not _time(seconds) or not seconds or not rejoined(travel, worlds):
+    if not _time(seconds) or not seconds or not rejoined(travel, worlds, leg=leg):
         return False
+    target = _ROUTE[leg]
     start = max(i for i, row in enumerate(travel) if row['event'] == 'confirmed')
     markers = [i for i, row in enumerate(travel) if row['event'] == 'stable']
     if len(markers) != 1 or markers[0] <= start:
         return False
     anchor, stable = travel[start], travel[markers[0]]
-    if (stable.get('world') != _AIR or stable.get('verified') is not True
+    if (stable.get('world') != target or stable.get('verified') is not True
             or stable.get('equipped') is not True
-            or not _counts(stable, leg=1, local=0, players=1, level=51, missions=287, stations=73)
+            or not _counts(stable, leg=leg, local=0, players=1, level=51, missions=287, stations=73)
             or not _time(stable.get('seconds')) or not _time(stable.get('wall'))):
         return False
     # Both logs have millisecond resolution. Avoid a rounding error at the boundary.
@@ -145,10 +150,10 @@ def sustained(travel, worlds, seconds=75):
     if any(round(stable[key] - value, 6) < seconds for key, value in clocks.items()):
         return False
     for row in travel[start+1:markers[0]+1]:
-        if (row['event'] == 'error' or row.get('world', _AIR) != _AIR
+        if (row['event'] == 'error' or row.get('world', target) != target
                 or row.get('ended') is True or row.get('waiting') is True
                 or any(k in row and not _counts(row, **{k: v})
-                       for k, v in (('players', 1), ('local', 0), ('identities', 1), ('leg', 1),
+                       for k, v in (('players', 1), ('local', 0), ('identities', 1), ('leg', leg),
                                     ('game_state', 4), ('gri_state', 4)))):
             return False
         for key in clocks:
@@ -175,7 +180,7 @@ def sustained(travel, worlds, seconds=75):
             break
         started = True
         if (event.endswith(_INTERRUPT) or event in ('error', 'failed', 'init') or 'error' in row
-                or str(row.get('world')).lower() != _AIR or not _live(row)):
+                or str(row.get('world')).lower() != target or not _live(row)):
             return False
         game = row['seconds']
         if (wall < last_wall or wall - progress_wall > _MAX_GAP or game < last_game
@@ -195,18 +200,18 @@ def sustained(travel, worlds, seconds=75):
             and stable['seconds'] - last_game <= _MAX_GAP)
 
 
-def timeline(travel, worlds):
+def timeline(travel, worlds, *, leg=1):
     """Compare relative times, without returning raw log rows, IDs or wall times."""
-    if not rejoined(travel, worlds):
+    if not rejoined(travel, worlds, leg=leg):
         return dict(rejoined=False, sustained=False)
-    _, departure, reopen, first, last = _window(travel)
-    result = dict(rejoined=True, sustained=sustained(travel, worlds),
+    _, departure, reopen, first, last = _window(travel, leg)
+    result = dict(rejoined=True, sustained=sustained(travel, worlds, leg=leg),
                   reopen_after=round(reopen - departure, 3),
                   equipped_after=round(first - departure, 3))
     login = None
     for row in worlds:
         if (not isinstance(row, dict) or not _time(row.get('wall'))
-                or row['wall'] <= reopen or str(row.get('world')).lower() != _AIR):
+                or row['wall'] <= reopen or str(row.get('world')).lower() != _ROUTE[leg]):
             continue
         if row.get('event') == _LOGIN[-1] and row['wall'] <= first:
             login = row['wall']
@@ -222,14 +227,75 @@ def timeline(travel, worlds):
     return result
 
 
+def roundtrip_timeline(travel, worlds):
+    """Keep the outbound result even if the return is incomplete or fails."""
+    result = dict(outbound=dict(rejoined=False, sustained=False),
+                  inbound=dict(rejoined=False, sustained=False),
+                  rejoined=False, sustained=False)
+    if not isinstance(travel, (list, tuple)) or not isinstance(worlds, (list, tuple)):
+        return result
+    boundary = next((i + 1 for i, row in enumerate(travel)
+                     if isinstance(row, dict) and row.get('event') == 'stable'), len(travel))
+    outbound, inbound = travel[:boundary], travel[boundary:]
+    result['outbound'] = timeline(outbound, worlds)
+    if not result['outbound']['sustained'] or not inbound:
+        return result
+    stable = outbound[-1]
+    window = _window(inbound, leg=2)
+    if window is None or window[0] < stable['wall']:
+        return result
+    previous = stable['wall']
+    for row in inbound:
+        if ('leg' in row and not _counts(row, leg=2)) or row['event'] == 'error':
+            return result
+        if 'wall' in row:
+            if not _time(row['wall']) or row['wall'] < previous:
+                return result
+            previous = row['wall']
+
+    # Start on the *same* Sanctuary PostLogin proven on the outward journey.
+    # Choosing the latest login instead would hide a reconnect between legs.
+    _, _, reopen, first, _ = _window(outbound)
+    start = next(i for i, row in enumerate(worlds)
+                 if row.get('event') in _LOGIN and reopen < row['wall'] <= first)
+    shared = worlds[start:]
+    # The interval after the first stable marker is still part of the same
+    # admission. Reject missing samples, a reset or a restart before departure.
+    departure = window[1]
+    previous = stable['wall']
+    for row in shared:
+        if not isinstance(row, dict) or not _time(row.get('wall')):
+            return result
+        wall = row['wall']
+        if wall >= departure:
+            break
+        if wall <= stable['wall']:
+            continue
+        if (wall - previous > _MAX_GAP or not _live(row) or row['seconds'] < stable['seconds']
+                or not isinstance(row.get('event'), str) or row['event'].endswith(_INTERRUPT)
+                or row['event'] in ('error', 'failed', 'init')):
+            return result
+        previous = wall
+    if departure - previous > _MAX_GAP:
+        return result
+    result['inbound'] = timeline(inbound, shared, leg=2)
+    result['rejoined'] = result['inbound']['rejoined']
+    result['sustained'] = result['inbound']['sustained']
+    return result
+
+
 if __name__ == '__main__':
+    import argparse
     import json
-    import sys
     from pathlib import Path
     from steam_session import observations
-    if len(sys.argv) < 2:
-        raise SystemExit('Usage: python3 -B -m reconnect_evidence trial-*/observer')
-    for index, name in enumerate(sys.argv[1:], 1):
-        folder = Path(name)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--roundtrip', action='store_true',
+                        help='show both legs even before the return has started')
+    parser.add_argument('folders', nargs='+', type=Path, metavar='trial-*/observer')
+    args = parser.parse_args()
+    for index, folder in enumerate(args.folders, 1):
         travel, worlds = (observations(folder / (key + '.jsonl')) for key in ('guest_travel', 'world'))
-        print(json.dumps(dict(trial=index, **timeline(travel, worlds)), sort_keys=True))
+        both = args.roundtrip or any(isinstance(row, dict) and _counts(row, leg=2) for row in travel)
+        assess = roundtrip_timeline if both else timeline
+        print(json.dumps(dict(trial=index, **assess(travel, worlds)), sort_keys=True))

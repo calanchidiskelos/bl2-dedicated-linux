@@ -1,5 +1,7 @@
 # BL2 dedicato su Linux • Viaggio da The Dust a Sanctuary
 
+**Aggiornamento del 31 dicembre 2026** · La successiva prova con pulizia anticipata e un ospite ha superato la soglia di stabilità. Vedi [risultati del viaggio singolo e del ritorno a The Dust](ANDATA-RITORNO.md). Le misure seguenti descrivono le prove precedenti.
+
 Prova del 30 dicembre 2026 in rete privata, con un solo posto, nessun personaggio locale e nessuna GPU. Il server usa BL2 per Windows con Proton. Su Windows si usa il gioco originale e un personaggio separato di livello 51. Il mondo è una proiezione della campagna di `Save0003.sav` in Cacciatore definitivo a OP0. Il salvataggio di riferimento resta fuori dal prefisso del gioco.
 
 ## Percorsi confrontati

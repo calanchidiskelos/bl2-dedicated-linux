@@ -17,14 +17,25 @@ def section(start, end):
 
 class ReconnectClientTests(unittest.TestCase):
     def test_opt_in_only_after_exchange_with_original_process(self):
-        self.assertIn('[switch] $Reconnect\n', section('param(', 'Set-StrictMode'))
+        self.assertIn('[switch] $Reconnect,', section('param(', 'Set-StrictMode'))
         gate = section('function Test-ReconnectWindow', 'function Start-GameReconnect')
-        for condition in ('$Reconnect -and -not $handoff.Used', '$null -ne $peer',
-                          '$sent -gt 0 -and $received -gt 0', '-not $game.HasExited'):
+        for condition in ('$Reconnect -and $handoff.Used -lt $maxHandoffs', '$null -ne $peer',
+                          '$sent -gt $handoff.Sent -and $received -gt $handoff.Received',
+                          '-not $game.HasExited'):
             self.assertIn(condition, gate)
         self.assertEqual(SOURCE.count('Get-Process -Name Borderlands2'), 1)
-        self.assertEqual(SOURCE.count('$handoff.Used ='), 1)
-        self.assertIn('$handoff.Used = $true', SOURCE)
+
+    def test_return_requires_explicit_opt_in_and_new_bidirectional_traffic(self):
+        self.assertIn('[switch] $RoundTrip\n', section('param(', 'Set-StrictMode'))
+        self.assertIn("if ($RoundTrip -and -not $Reconnect) {\n    throw", SOURCE)
+        self.assertIn('$maxHandoffs = if ($RoundTrip) { 2 } else { 1 }', SOURCE)
+        self.assertIn('Used = 0; Sent = 0L; Received = 0L', SOURCE)
+        self.assertEqual(SOURCE.count('$handoff.Used++'), 1)
+        self.assertNotIn('$handoff.Used =', SOURCE)
+        commit = section('$handoff.Used++', '$peer = $source')
+        self.assertIn('$handoff.Sent = $sent', commit)
+        self.assertIn('$handoff.Received = $received', commit)
+        self.assertIn('$handoff.Until = 0.0', commit)
 
     def test_fixed_window_not_extended_by_resets_or_replies(self):
         self.assertIn('$clock.Elapsed.TotalSeconds -lt ($handoff.LastSend + 40)', SOURCE)
@@ -49,7 +60,7 @@ class ReconnectClientTests(unittest.TestCase):
         receive = section('$source = $packet.RemoteEndPoint', '$handoff.LastSend =')
         self.assertLess(receive.index('$source.Address.Equals($loop)'),
                         receive.index('Test-ReplacementPort $source.Port'))
-        self.assertLess(receive.index('$handoff.Used = $true'), receive.index('$peer = $source'))
+        self.assertLess(receive.index('$handoff.Used++'), receive.index('$peer = $source'))
         self.assertIn('$cache.Remove($source.Port)', receive)
 
     def test_no_forwarding_during_gap_and_no_second_search(self):

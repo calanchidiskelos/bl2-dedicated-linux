@@ -3,6 +3,7 @@
 !/.gitignore
 !/README.md
 !/VIAGGIO-OSPITE.md
+!/ANDATA-RITORNO.md
 !/CONFRONTO-DLC.md
 !/lab.py
 !/inside.py
@@ -43,6 +44,7 @@
 !/test_reconnect_peer.py
 !/reconnect_evidence.py
 !/test_reconnect_evidence.py
+!/test_roundtrip_session.py
 !/guest_travel_evidence.py
 !/test_guest_travel.py
 !/test_guest_travel_evidence.py

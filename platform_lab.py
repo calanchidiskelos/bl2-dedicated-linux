@@ -221,8 +221,9 @@ def with_steam(base,apps,here,cmd,env,bind,need,mode,lan_ip=False,reference=None
                     reconnect=env.get('BL2_RECONNECT')=='1'
                     cleanup=env.get('BL2_EMPTY_CLEANUP')=='1'
                     keep_lan=env.get('BL2_EMPTY_LAN_CHECK')=='1'
+                    round_trip=env.get('BL2_ROUND_TRIP')=='1'
                     source=source.replace('GUEST_TRAVEL = None',(here/'guest_travel.py').read_text()+
-                        f"\nGUEST_TRAVEL = GuestTravel(DEST.with_name('guest_travel.jsonl'), LOADER_TRIAL, reconnect={reconnect!r},cleanup={cleanup!r},keep_lan={keep_lan!r})")
+                        f"\nGUEST_TRAVEL = GuestTravel(DEST.with_name('guest_travel.jsonl'), LOADER_TRIAL, reconnect={reconnect!r},cleanup={cleanup!r},keep_lan={keep_lan!r},round_trip={round_trip!r})")
             sensor=runtime/'travel.py'
             if mode=='steam-travel':
                 source=source.replace('TRAVEL_TARGET = None', 'TRAVEL_TARGET = '+repr(env['BL2_LAB_LEVEL']))

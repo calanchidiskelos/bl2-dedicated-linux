@@ -11,10 +11,13 @@ import lan_peer as peer
 
 
 START = [('open', None, b'\x00\x01A'), ('open', 0, (b'B', peer.GAME))]
+OUTBOUND = START + [('pause', None, b'\x00\x01X'), ('pause', 0, (b'T', peer.GAME)),
+                    ('reopen', 0, (b'Z', peer.GAME))]
+EXCHANGE = [('reopen', None, b'\x00\x01C'), ('reopen', 2, (b'D', peer.GAME))]
 
 
 class ReconnectTests(unittest.TestCase):
-    def run_peer(self, events, initial='open', deadline=100):
+    def run_peer(self, events, initial='open', deadline=100, round_trip=False):
         self.logs = []
         self.sockets = []
         self.conn = MagicMock()
@@ -54,7 +57,60 @@ class ReconnectTests(unittest.TestCase):
                 patch.object(time,'monotonic',side_effect=lambda:self.clock):
             factory.return_value.__enter__.return_value = self.selector
             return peer.play(self.conn,deadline,lambda **r:self.logs.append(r),
-                             discovery=True,gate=lambda:self.state)
+                             discovery=True,gate=lambda:self.state,round_trip=round_trip)
+
+    def test_return_with_second_port_and_no_replay_or_new_discovery(self):
+        self.run_peer(OUTBOUND + EXCHANGE + [
+            ('pause2', None, b'\x00\x01X\x00\x02Y'),
+            ('pause2', 2, ConnectionRefusedError()),
+            ('pause2', 2, (b'U', peer.GAME)),
+            ('reopen2', 2, (b'Z', peer.GAME)),
+            ('reopen2', None, b'Y\x80\x01Q\x00\x01E'),
+            ('reopen2', 3, (b'F', peer.GAME)),
+            ('reopen2', None, b''),
+        ], round_trip=True)
+        self.assertEqual(self.changes, [('connect',0,peer.GAME),('connect',1,peer.SEARCH),
+                                        ('connect',2,peer.GAME),('close',0),
+                                        ('connect',3,peer.GAME),('close',2)])
+        self.assertEqual(self.selector.unregister.call_args_list,
+                         [call(self.sockets[0]), call(self.sockets[2])])
+        self.sockets[1].send.assert_not_called()
+        for index, body in [(0,b'A'), (2,b'C'), (3,b'E')]:
+            self.sockets[index].send.assert_called_once_with(body)
+        self.assertEqual(self.conn.sendall.call_args_list,
+                         [call(peer.READY_LAN)] + [call(b'\x00\x01' + bytes([b])) for b in b'BTDUF'])
+        restarts = [r for r in self.logs if r.get('link') == 'reopen']
+        self.assertEqual([(r['paused_packets'],r['to_game'],r['from_game']) for r in restarts],
+                         [(1,1,2), (2,2,4)])
+        self.assertEqual(self.logs[-1], dict(link='closed',to_game=3,from_game=5,
+                                             to_search=0,from_search=0))
+
+    def test_return_requires_explicit_mode_and_an_exchange_after_first_reopen(self):
+        for mode, traffic in [(False,EXCHANGE), (True,[]), (True,EXCHANGE[:1]),
+                              (True,EXCHANGE[1:]), (True,[('reopen',None,b'\x80\x01Q')])]:
+            with self.subTest(mode=mode,traffic=traffic):
+                self.run_peer(OUTBOUND + traffic + [('pause2',None,b'\x00\x01X')], round_trip=mode)
+                self.assertEqual(self.logs[-2], dict(link='failed', reason='travel_gate'))
+                self.assertEqual(len(self.sockets), 3)
+
+    def test_return_rejects_skipped_out_of_order_or_third_leg(self):
+        for phases in [('pause2',), ('pause','reopen2')]:
+            self.run_peer(START + [(p,None,b'\x00\x01X') for p in phases], round_trip=True)
+            self.assertEqual(self.logs[-2],dict(link='failed',reason='travel_gate'))
+        for phases in [('reopen2',), ('pause2','reopen'), ('pause2','open'),
+                       ('pause2','reopen2','pause3'), ('pause2','reopen2','pause2')]:
+            self.run_peer(OUTBOUND + EXCHANGE + [(p,None,b'\x00\x01X') for p in phases], round_trip=True)
+            self.assertEqual(self.logs[-2],dict(link='failed',reason='travel_gate'))
+            self.assertLessEqual(len(self.sockets),4)
+
+    def test_second_pause_timeout_and_outer_deadline(self):
+        seq = OUTBOUND + EXCHANGE + [('pause2', None, b'\x00\x01X')]
+        self.run_peer(seq,round_trip=True)
+        self.assertEqual(self.clock,len(seq)+50)
+        self.assertEqual(self.logs[-2],dict(link='failed',reason='pause_timeout'))
+        self.run_peer(seq,round_trip=True,deadline=len(seq)+3)
+        self.assertEqual(self.clock,len(seq)+3)
+        self.assertEqual(self.logs[-2],dict(link='deadline'))
 
     def test_old_travel_messages_forwarded_and_new_game_port_is_distinct(self):
         self.run_peer(START + [
@@ -141,6 +197,9 @@ class ReconnectTests(unittest.TestCase):
             peer.listen(deadline,emit,True,gate=gate)
             play.assert_called_once_with(conn,deadline,emit,True,False,False,gate=gate)
             listener.accept.assert_called_once()
+            play.reset_mock()
+            peer.listen(deadline,emit,True,gate=gate,round_trip=True)
+            play.assert_called_once_with(conn,deadline,emit,True,False,False,gate=gate,round_trip=True)
 
     def test_reject_search_only_or_non_callable_gate_before_opening_sockets(self):
         with patch.object(socket,'socket') as create:
@@ -150,11 +209,16 @@ class ReconnectTests(unittest.TestCase):
                     fn(*args,discovery=True,search_only=True,gate=lambda:'open')
                 with self.assertRaises(ValueError):
                     fn(*args,gate='open')
+                with self.assertRaises(ValueError):
+                    fn(*args,round_trip=True)
+                with self.assertRaises(ValueError):
+                    fn(*args,gate=lambda:'open',round_trip='yes')
             create.assert_not_called()
 
 
 def isolated_reconnect(outer):
     """Exercise live local sockets only inside a fresh loopback-only namespace."""
+    from contextlib import ExitStack
     import threading
     if (str(os.stat('/proc/self/ns/net').st_ino)==outer or
             [name for _,name in socket.if_nameindex()]!=['lo']):
@@ -164,12 +228,23 @@ def isolated_reconnect(outer):
     phase='open'
     def run():
         with right:
-            peer.play(right,time.monotonic()+9,lambda **r:events.append(r),
-                      discovery=True,gate=lambda:phase)
-    thread=threading.Thread(target=run,daemon=True)
-    with left, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as game:
+            peer.play(right,time.monotonic()+15,lambda **r:events.append(r),
+                      discovery=True,gate=lambda:phase,round_trip=True)
+    def wait_for(link,count):
+        until=time.monotonic()+2
+        while time.monotonic()<until:
+            if sum(r.get('link')==link for r in events)==count:
+                return
+            time.sleep(.01)
+        raise AssertionError((link,count))
+    def bind_game(stack):
+        game=stack.enter_context(socket.socket(socket.AF_INET,socket.SOCK_DGRAM))
         game.bind(peer.GAME)
         game.settimeout(3)
+        return game
+    thread=threading.Thread(target=run,daemon=True)
+    with left, ExitStack() as stack:
+        game=bind_game(stack)
         left.settimeout(3)
         thread.start()
         assert left.recv(8,socket.MSG_WAITALL)==peer.READY_LAN
@@ -178,31 +253,27 @@ def isolated_reconnect(outer):
         assert msg==b'A'
         game.sendto(b'B',first)
         assert left.recv(3,socket.MSG_WAITALL)==b'\x00\x01B'
-        phase='pause'
-        left.sendall(b'\x00\x01X')
-        until=time.monotonic()+2
-        while not any(r.get('link')=='pause' for r in events) and time.monotonic()<until:
-            time.sleep(.01)
-        game.sendto(b'T',first)
-        assert left.recv(3,socket.MSG_WAITALL)==b'\x00\x01T'
-        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as other:
+        for leg,suffix,request,reply in [(1,'',b'C',b'D'),(2,'2',b'E',b'F')]:
+            phase='pause'+suffix
+            left.sendall(b'\x00\x01X')
+            wait_for('pause',leg)
+            game.sendto(b'T',first)
+            assert left.recv(3,socket.MSG_WAITALL)==b'\x00\x01T'
             game.close()
-            other.bind(peer.GAME)
-            other.settimeout(3)
-            phase='reopen'
-            until=time.monotonic()+2
-            while not any(r.get('link')=='reopen' for r in events) and time.monotonic()<until:
-                time.sleep(.01)
-            left.sendall(b'\x00\x01C')
-            msg,second=other.recvfrom(1024)
-            assert msg==b'C' and first!=second
-            other.sendto(b'D',second)
-            assert left.recv(3,socket.MSG_WAITALL)==b'\x00\x01D'
+            game=bind_game(stack)
+            phase='reopen'+suffix
+            wait_for('reopen',leg)
+            left.sendall(b'\x00\x01'+request)
+            msg,second=game.recvfrom(1024)
+            assert msg==request and first!=second
+            game.sendto(reply,second)
+            assert left.recv(3,socket.MSG_WAITALL)==b'\x00\x01'+reply
+            first=second
     thread.join(3)
     assert not thread.is_alive() and events[-1]['link']=='closed'
-    assert (events[-1]['to_game'],events[-1]['from_game'])==(2,3)
-    assert any(r.get('link')=='reopen' and r.get('paused_packets')==1 for r in events)
-    print('Private UDP handoff verified')
+    assert (events[-1]['to_game'],events[-1]['from_game'])==(3,5)
+    assert [r['paused_packets'] for r in events if r.get('link')=='reopen']==[1,1]
+    print('Private UDP round trip verified')
 
 
 if __name__ == '__main__':

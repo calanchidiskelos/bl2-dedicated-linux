@@ -1,6 +1,6 @@
 # BL2 Dedicated Linux
 
-**Stato del viaggio rapido** · Il client originale è rientrato automaticamente a Sanctuary in due prove. Entrambe le sessioni si sono interrotte dopo circa 60 secondi di simulazione nella nuova mappa. Il viaggio con ospite resta sperimentale e disattivato nel profilo ordinario della campagna completa. Vedi [misure e limiti del collaudo](VIAGGIO-OSPITE.md).
+**Viaggio rapido** · La prova con pulizia anticipata ha mantenuto il giocatore a Sanctuary per 142,51 secondi fino all'uscita volontaria. La modalità sperimentale `--round-trip` aggiunge il ritorno a The Dust nello stesso processo. Il profilo ordinario della campagna completa mantiene bloccati i viaggi al terminale. Vedi [risultati e limiti](ANDATA-RITORNO.md) e [confronto dei primi tentativi](VIAGGIO-OSPITE.md).
 
 ## Campagna completata e stazioni su The Dust
 
@@ -21,7 +21,17 @@ Il gioco verifica il diario anche nel mondo finale. La verifica richiede gli sta
 
 **Viaggio nativo con ospite.** Il terminale del client originale mostra Sanctuary e altre destinazioni. Confermare il viaggio verso Sanctuary ha causato un arresto di BL2 sulla VPS e la disconnessione dell'ospite. L'ultimo evento osservato è `CheckMapChangeConditions`. La posizione dell'errore nel modulo coincide con quella di due precedenti cambi mappa a server vuoto. L'ultimo evento da solo non identifica l'istruzione guasta. Evitare di confermare viaggi con giocatori fuori dalla prova controllata seguente.
 
-### Viaggio sperimentale con un ospite
+### Andata e ritorno con un ospite
+
+Il profilo `--round-trip` autorizza una sequenza The Dust → Sanctuary → The Dust. Usa lo stesso processo BL2, una sola ricerca LAN e un solo canale SSH. Ogni trasferimento comporta una breve interruzione della connessione di gioco e una nuova ammissione. Il server ripristina la campagna e le stazioni, richiede la pulizia della mappa ancora vuota e solo dopo le verifiche riapre il traffico. Resta necessario un personaggio di prova separato di livello 51 con arma, scudo e inventario e un backup recente.
+
+1. Nel laboratorio configurato, aggiungere al comando della campagna completata `--route-check --guest-travel --terminal-reconnect --cleanup-before-rejoin --empty-lan-check --round-trip`. A server vuoto il ritorno è automatico. Controllare `route_verified`, `lan_retained`, `same_process` e `reopened` dopo la chiusura del laboratorio.
+2. Nella prova con un giocatore aggiungere invece al comando di base `--campaign-guest --play-probe --shot-origin --instant-bullets --guest-travel --terminal-reconnect --cleanup-before-rejoin --round-trip`. Usare `prepare_lan.py` come descritto sotto per generare una nuova copia privata del client. Con BL2 già avviato da Steam, usare in PowerShell `& .\BL2-LAN.ps1 -Login utente@host -Reconnect -RoundTrip` e lasciare la finestra aperta. I due cambi di porta sono ammessi solo per lo stesso processo BL2 e dopo scambi di gioco nelle due direzioni.
+3. Entrare una sola volta dalla lista LAN. Attendere `armed` per la tratta 1. A piedi al terminale scegliere Sanctuary una volta. Attendere il rientro automatico senza fare una seconda ricerca. Non confermare salti di missione o sovrascritture di altri personaggi.
+4. A Sanctuary attendere `stable` per la tratta 1 e poi `armed` per la tratta 2 nel registro `guest_travel.jsonl`. Il ritorno resta bloccato fino a quel momento. Scegliere The Dust una sola volta e attendere la seconda riconnessione. Verificare in entrambe le mappe il livello, l'equipaggiamento e il movimento.
+5. Attendere `stable` per la tratta 2 prima di uscire dal menu con il personaggio di prova. Per ciascuna tratta il controllo richiede due conferme del personaggio e almeno 75 secondi di simulazione e di tempo reale dopo la seconda conferma. Un terzo viaggio resta bloccato. Il comando `python3 -B -m reconnect_evidence --roundtrip trial-XXXXXXXX/observer` mostra gli esiti delle due tratte separatamente. Sostituire il nome della cartella con quello indicato dal laboratorio. Verificare anche `same_process`, `reconnect_traffic`, `rejoined` e `sustained` nel risultato finale.
+
+### Viaggio singolo sperimentale con un ospite
 
 Nella campagna completata con ospite, il profilo predefinito intercetta e blocca le richieste di viaggio al terminale per evitare l'arresto osservato. Anche con `--guest-travel` da solo la protezione rimane attiva. Le altre modalità e gli altri modi di cambiare zona restano fuori da questa verifica.
 
