@@ -48,12 +48,13 @@ Ogni riga riguarda un giro completo con Gaige di livello 50. Il server ha manten
 | Riferimento | Ricerca | Ricerca | 547 | 60 |
 | Invio regolato | Automatico | Ricerca | 0 | 58 |
 | Invio regolato e riapertura dopo almeno 16 s | Automatico | Ricerca | 0 | 19 |
+| Avvio anticipato al ritorno e più risorse | Ricerca | Ricerca | 0 | 97 |
 
 Il totale UDP somma le perdite rilevate dal sistema sui socket della partita, incluso l'ingresso iniziale. Il ponte conta separatamente i datagrammi che non ha inoltrato. Con l'invio regolato, 57 sono arrivati senza destinatario e uno era rimasto in coda alla chiusura del vecchio socket. Nessuna scadenza o saturazione della coda. Picco di 119 datagrammi, attesa massima di 647 ms.
 
 Con l'invio regolato il server ha confermato il personaggio armato a Sanctuary dopo 66,8 s dalla partenza. Al ritorno, 40,4 s dopo la riapertura, il gioco ha registrato l'uscita tra `ClientApplySaveGame` e la prima conferma di completamento degli oggetti. Al secondo ingresso su The Dust il server ha applicato l'inventario dopo 56,7 s da `PreLogin`. Il personaggio era equipaggiato a 170,8 s dalla partenza. Per ogni tratta il server ha ricontrollato l'equipaggiamento e la campagna per almeno altri 75 s dalla seconda conferma.
 
-Portare l'attesa minima di riapertura da 4 a 16 s ha lasciato invariato l'esito. A Sanctuary il server ha confermato il personaggio armato a 82,0 s dalla partenza. A The Dust il client è uscito a 37,8 s dalla riapertura. Il recupero ha riportato arma e inventario a 176,9 s dalla partenza. Il ponte ha scartato 17 datagrammi senza destinatario e due associati a socket chiusi. I tre giri mostrano che la disconnessione può ripetersi anche quando il contatore delle perdite UDP resta a zero.
+Portare l'attesa minima di riapertura da 4 a 16 s ha lasciato invariato l'esito. A Sanctuary il server ha confermato il personaggio armato a 82,0 s dalla partenza. A The Dust il client è uscito a 37,8 s dalla riapertura. Il recupero ha riportato arma e inventario a 176,9 s dalla partenza. Il ponte ha scartato 17 datagrammi senza destinatario e due associati a socket chiusi. Le prove mostrano che la disconnessione può ripetersi anche quando il contatore delle perdite UDP resta a zero.
 
 ### Varianti di temporizzazione
 
@@ -64,3 +65,21 @@ Le opzioni sono locali al processo. Applicarle solo al comando che avvia il labo
 * La serie di prove con queste opzioni usa sempre `BL2_PACED_GUEST=1` sul client. I tempi di rete restano gli stessi.
 
 La copia per la VPS limita il gruppo del dedicato a 2688 MiB con soglia di rallentamento a 2624 MiB e richiede almeno 4180 MiB disponibili. Il supervisore locale delle prove verifica anche almeno 4224 MiB alla partenza e ferma solo il gruppo di prova sotto 1400 MiB disponibili o in caso di pressione di memoria elevata. Il supervisore specifico della VPS è esterno al pacchetto.
+
+### Prova con avvio anticipato e più risorse
+
+La quarta prova ha mantenuto la riapertura dopo almeno 16 s e l'invio regolato, aggiungendo `BL2_EARLY_RETURN=1`. I due processi hanno potuto condividere 8 vCPU al posto del limite di 2 ciascuno. I limiti temporanei sono saliti a 4 GiB per il dedicato e 5,25 GiB per il client. Queste impostazioni sono esterne al codice del laboratorio. Durante il giro i contatori di limitazione CPU non sono aumentati. Le risorse e i tempi sono cambiati insieme, quindi la prova non misura separatamente l'effetto di ciascuna modifica.
+
+| Misura in secondi | Sanctuary | The Dust |
+|---|---:|---:|
+| Selezione valida prima del conto alla rovescia automatico | 10,0 | 1,56 |
+| Riapertura LAN fino alla disconnessione | 32,0 | 24,8 |
+| Prima richiesta di applicare il salvataggio fino alla disconnessione | 9,14 | 10,34 |
+| Nuovo ingresso manuale fino all'applicazione dell'inventario | 37,1 | 42,8 |
+| Partenza dalla mappa precedente fino alla prima conferma con arma | 155,4 | 173,6 |
+
+Il ponte ha scartato 95 datagrammi senza destinatario durante la transizione e due rimasti in coda alla chiusura del vecchio socket. Nessuna scadenza della coda.
+
+Il conto alla rovescia è rimasto a 5 s. Al ritorno manuale la selezione è stata verificata per 10,55 s. Entrambi i tentativi automatici si sono interrotti dopo `ClientApplySaveGame` e prima di `ServerItemSaveGameDataCompleted`. Gli ingressi dal menu hanno completato il trasferimento. Il controllo finale ha registrato `same_process=true`, `selection_recovered=true`, `manual_legs=[1,2]` e `sustained=false`.
+
+Il ripristino della selezione ha consentito di riprendere la mappa in tutti e sei i recuperi dei quattro giri. La riconnessione automatica resta sperimentale. Le impostazioni anticipate sono facoltative. Per distinguere l'origine della chiusura serviranno misure sincronizzate sui due lati della connessione.
