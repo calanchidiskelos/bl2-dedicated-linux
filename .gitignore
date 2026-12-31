@@ -87,3 +87,12 @@
 !/BL2-Client.ps1
 !/BL2-LAN.ps1
 !/prepare_lan.py
+!/experiments/
+!/experiments/round50/
+!/experiments/round50/README.md
+!/experiments/round50/prepare.py
+!/experiments/round50/round50.patch
+!/experiments/round50/guest/
+!/experiments/round50/guest/guest_peer.py
+!/experiments/round50/guest/lan_client.py
+!/experiments/round50/guest/test_lan_client.py

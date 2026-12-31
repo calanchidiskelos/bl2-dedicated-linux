@@ -1,6 +1,8 @@
 # BL2 Dedicated Linux
 
-**Viaggio rapido sperimentale.** Il dedicato ha caricato The Dust → Sanctuary → The Dust nello stesso processo. Nell'ultima prova con il conto alla rovescia originale il giocatore è rimasto stabile a Sanctuary. Al ritorno ha visto The Dust senza interfaccia e ha perso la connessione prima che il server ricevesse l'inventario. Il recupero manuale attende la verifica con un giocatore. Il profilo ordinario mantiene bloccati i viaggi al terminale. Vedi [diagnosi del ritorno e prove](RITORNO-DUST.md), [andata e ritorno](ANDATA-RITORNO.md) e [primi tentativi](VIAGGIO-OSPITE.md).
+**Viaggio rapido sperimentale.** Il [secondo client sulla VPS](experiments/round50/README.md) ha completato The Dust → Sanctuary → The Dust con Gaige al livello 50 e lo stesso processo dedicato. È servita una nuova ricerca LAN a ogni destinazione. Il recupero ripristina la selezione del personaggio a mappa vuota. La riconnessione automatica resta da risolvere. La variante si prepara in una directory separata. Il profilo ordinario mantiene bloccati i viaggi al terminale.
+
+Per le prove con il personaggio di livello 51 sul PC Windows, vedi [diagnosi del ritorno](RITORNO-DUST.md), [andata e ritorno](ANDATA-RITORNO.md) e [primi tentativi](VIAGGIO-OSPITE.md).
 
 ## Campagna completata e stazioni su The Dust
 
