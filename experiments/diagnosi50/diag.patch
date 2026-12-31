@@ -1,0 +1,251 @@
+--- a/diag_client.py
++++ b/diag_client.py
+@@ -18,8 +18,9 @@
+ import socket
+ import stat
+ import struct
+ import time
++import threading
+
+
+ LOOP = '127.0.0.1'
+ GAME = (LOOP, 7777)
+@@ -29,9 +30,54 @@
+ MAX_PACKET = 4096
+
+
+ def emit(event, **fields):
+-    print(json.dumps(dict(event=event, **fields)), flush=True)
++    stamp = time.monotonic_ns()
++    fields.setdefault('wall', round(stamp / 1e9, 6))
++    print(json.dumps(dict(event=event, mono_ns=stamp, **fields))+'\n', end='',flush=True)
++
++
++class Traffic:
++    """Aggregates for one validated guest endpoint. No identifiers or payloads."""
++    def __init__(self, number=0, leg=0, manual=False):
++        self.number, self.leg, self.manual = number, leg, manual
++        self.streams = {key: dict(count=0, last_ns=None, size=0)
++                        for key in ('from_client', 'to_peer', 'from_peer', 'to_client')}
++        self.last_present_ns = self.first_absent_ns = None
++        self.status = 'unknown'
++        self.quiet = False
++        self.recent = deque(maxlen=32)
++
++    def note(self, direction, size, stamp=None):
++        row = self.streams[direction]
++        row['count'] += 1
++        row['last_ns'] = time.monotonic_ns() if stamp is None else stamp
++        row['size'] = size
++        if direction in ('to_client','from_client'):self.recent.append([row['last_ns'],direction,size])
++        if direction == 'from_client':
++            self.quiet = False
++
++    def observe(self, actual, expected):
++        if actual == expected:
++            self.status = 'present'
++            self.last_present_ns = time.monotonic_ns()
++            self.first_absent_ns = None
++            return True
++        if self.first_absent_ns is None:
++            self.first_absent_ns = time.monotonic_ns()
++            self.status = 'missing' if actual is None else 'replaced' if actual else 'ambiguous'
++        return False
++
++    def snapshot(self):
++        return dict(number=self.number, leg=self.leg, manual=self.manual, status=self.status, recent=list(self.recent),
++                    last_present_ns=self.last_present_ns, first_absent_ns=self.first_absent_ns,
++                    **{key: dict(value) for key, value in self.streams.items()})
++
++    def check_silence(self):
++        stamp = self.streams['from_client']['last_ns']
++        if not self.quiet and stamp is not None and time.monotonic_ns()-stamp >= 1_000_000_000:
++            self.quiet = True
++            emit('client_silent', traffic=self.snapshot())
+
+
+ def guest_ips(host_net, guest_net):
+     current = os.stat('/proc/self/ns/net').st_ino
+@@ -238,9 +284,9 @@
+             self.clear('pace_stop' if now >= deadline else 'pace_stale')
+             return
+         port, inode = s.peer
+         s.rx_level = 0
+-        if local_ports(port, sample=s).get(port) != inode:
++        if not s.traffic.observe(local_ports(port, sample=s).get(port), inode):
+             self.clear('pace_stale')
+             s.next_check = 0
+             return
+         now = time.monotonic()
+@@ -265,8 +311,9 @@
+             game.sendto(data, (LOOP, port))
+         except BlockingIOError:
+             s.discard('pace_blocked')
+         else:
++            s.traffic.note('to_client', len(data))
+             s.received += 1
+             self.forwarded += 1
+             self.max_wait = max(self.max_wait, now-arrival)
+         # No accrued credit or catch-up burst after a scheduler pause.
+@@ -284,8 +331,9 @@
+             raise ValueError('incompatible_recovery')
+         if paced_guest and getattr(trial, 'selection_recovery', False) is not True:
+             raise ValueError('paced_guest')
+         self.pacer = GuestPacer(self) if paced_guest else None
++        self.traffic = Traffic()
+         self.trial = trial
+         self.used = set()
+         self.wait_until = None
+         self.manual = False
+@@ -318,16 +366,18 @@
+     def active(self, now):
+         if self.peer and now >= self.next_check and not self.absent:
+             self.next_check = now + .25
+             port, inode = self.peer
+-            if local_ports(port, sample=self).get(port) != inode:
++            if not self.traffic.observe(local_ports(port, sample=self).get(port), inode):
+                 self.absent = True
+                 if self.pacer:
+                     self.pacer.clear('pace_stale')
+-                emit('port_closed', changes=self.changes)
++                emit('port_closed', changes=self.changes, traffic=self.traffic.snapshot())
+                 if self.trial and self.changes in (1, 2) and self.changes not in self.used and self.exchanged():
+                     self.wait_until = now + 75
+                     self.next_check = now
++            else:
++                self.traffic.check_silence()
+         if self.wait_until is not None:
+             if now >= self.wait_until:
+                 return False
+             if now >= self.next_check:
+@@ -360,22 +410,25 @@
+         if self.peer:
+             old, previous = self.peer
+             if (old != port and old in found) or inode == previous or (self.manual and old == port):
+                 return False
++            self.traffic.observe(found.get(old), previous)
+             if self.pacer:
+                 self.pacer.clear('pace_stale')
+             self.wait_until = None
+             self.before = self.sent, self.received
+             if self.manual:
+                 self.manual = False
+-                emit('manual_game', leg=self.changes)
++                emit('manual_game', leg=self.changes, traffic=self.traffic.snapshot())
+             else:
+                 self.changes += 1
+-                emit('handoff', changes=self.changes)
++                emit('handoff', changes=self.changes, traffic=self.traffic.snapshot())
+         else:
+             emit('game')
+         self.absent = False
+         self.peer = (port, inode)
++        self.traffic = Traffic(self.traffic.number + 1, self.changes, self.changes in self.used)
++        self.traffic.observe(inode, inode)
+         self.next_check = now + .25
+         return True
+
+
+@@ -426,13 +479,16 @@
+         eligible = answered
+         if conn in ready:
+             block = conn.recv(16384)
+             if not block:
++                emit('server_eof', traffic=session.traffic.snapshot())
+                 if buf:
+                     raise ValueError('truncated')
+                 return 'server_closed'
+             buf.extend(block)
+             for channel, data in frames(buf):
++                if not channel:
++                    session.traffic.note('from_peer', len(data))
+                 if discard_first:
+                     discard_first = False
+                     session.discard('old_frame')
+                 elif channel and query and not answered:
+@@ -449,8 +505,9 @@
+                     if session.pacer:
+                         session.pacer.append(data, now)
+                     else:
+                         game.sendto(data, (LOOP, session.peer[0]))
++                        session.traffic.note('to_client', len(data))
+                         session.received += 1
+                     last = now
+                 else:
+                     session.discard('no_recipient')
+@@ -465,20 +522,23 @@
+                     emit('query')
+         if game in ready:
+             try:
+                 data, addr = game.recvfrom(MAX_PACKET+1)
++                read_ns = time.monotonic_ns()
+             except BlockingIOError:
+                 if not session.pacer:
+                     raise
+                 continue
+             previous = session.peer
+             if not eligible or not 0 < len(data) <= MAX_PACKET or not session.accept(addr, now):
+                 session.discard('rejected_datagram')
+                 continue
++            session.traffic.note('from_client', len(data), read_ns)
+             if session.peer != previous:
+                 # Never complete an old split frame into a new guest socket.
+                 discard_first = bool(buf)
+             conn.sendall(frame(0, data))
++            session.traffic.note('to_peer', len(data))
+             if session.sent and now-session.last_send>=5:
+                 # Socket replacement includes menu/travel time. Neither kind
+                 # of silence imposes a delay or changes the traffic deadline.
+                 event = 'client_gap'
+@@ -493,8 +553,31 @@
+             session.pacer.pump(game, deadline)
+     return 'deadline'
+
+
++def monitor_local(session, done):
++    # Read-only independent sampling. Only the game socket validated by the relay.
++    current, present_start, ended = None, None, False
++    while not done.wait(.01):
++        peer = session.peer
++        if not peer:continue
++        if current != peer:
++            current, present_start, ended = peer, None, False
++        if ended:continue
++        t0=time.monotonic_ns()
++        try:value=local_ports(peer[0]).get(peer[0])
++        except OSError:continue
++        t1=time.monotonic_ns()
++        if peer!=session.peer:continue
++        if value == peer[1]:
++            present_start=t0
++        elif value is not None and not value:
++            continue
++        else:
++            ended=True
++            emit('socket_end',number=session.traffic.number,last_seen_start_ns=present_start,
++                 absent_end_ns=t1,system_ns=time.time_ns(),reason='absent' if value is None else 'replaced')
++
+ def run(args):
+     ips = guest_ips(args.host_net, args.guest_net)
+     local_ports(SEARCH[1])  # Fail before consuming a single-use server session.
+     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as game, \
+@@ -511,15 +594,19 @@
+         trial = Trial(args.resume_trial, selection_recovery=args.selection_recovery) if args.resume_trial else None
+         session = Session(args.recovery, args.slow_load, trial, paced_guest=args.paced_guest)
+         connect(conn, args.socket)
+         reason = 'error'
++        done=threading.Event()
++        threading.Thread(target=monitor_local,args=(session,done),daemon=True).start()
+         try:
+             reason = relay(conn, beacon, game, ips, session, args.seconds)
+         finally:
++            done.set()
+             if session.trial and session.discards:
+                 emit('relay_discards', counts=session.discards)
+             emit('closed', reason=reason, changes=session.changes, sent=session.sent,
+                  received=session.received, dropped=session.dropped,
++                 traffic=session.traffic.snapshot(),
+                  rx_queue_peak=session.rx_peak, udp_drops=sum(session.udp_drops.values()))
+
+
+ def parse_options(argv=None):

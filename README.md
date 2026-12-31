@@ -1,6 +1,8 @@
 # BL2 Dedicated Linux
 
-**Viaggio rapido sperimentale.** Il [secondo client sulla VPS](experiments/round50/README.md) ha completato quattro giri The Dust → Sanctuary → The Dust con Gaige di livello 50. Il dedicato ha mantenuto lo stesso processo durante ciascun giro. Due andate sono riuscite in automatico. Tutti i ritorni hanno richiesto una nuova ricerca LAN. La variante si prepara in una directory separata. Il profilo ordinario mantiene bloccati i viaggi al terminale.
+**Diagnosi del ritorno a The Dust.** In [tre ulteriori giri sulla VPS](experiments/diagnosi50/README.md) l'andata automatica è riuscita tre volte. Tutti i ritorni hanno richiesto una nuova ricerca LAN. In questi tentativi automatici manca la sequenza di datagrammi che precede la conferma degli oggetti negli ingressi riusciti. Il punto che avvia la chiusura resta da identificare. È disponibile una [guida per il laboratorio Windows](experiments/diagnosi50/WINDOWS.md).
+
+**Primi quattro giri sperimentali.** Il [secondo client sulla VPS](experiments/round50/README.md) ha completato quattro giri The Dust → Sanctuary → The Dust con Gaige di livello 50. Il dedicato ha mantenuto lo stesso processo durante ciascun giro. Due andate sono riuscite in automatico. Tutti i ritorni hanno richiesto una nuova ricerca LAN. La variante si prepara in una directory separata. Il profilo ordinario mantiene bloccati i viaggi al terminale.
 
 Per le prove con il personaggio di livello 51 sul PC Windows, vedi [diagnosi del ritorno](RITORNO-DUST.md), [andata e ritorno](ANDATA-RITORNO.md) e [primi tentativi](VIAGGIO-OSPITE.md).
 
