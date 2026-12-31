@@ -3,9 +3,9 @@
 .SYNOPSIS
     Collega un solo giocatore locale al servizio BL2 autorizzato via SSH.
 .EXAMPLE
-    .\BL2-Client.ps1 -Login uculu@alias
+    .\BL2-Client.ps1 -Login utente@alias
 .EXAMPLE
-    .\BL2-Client.ps1 -Login uculu@alias -Port 2222
+    .\BL2-Client.ps1 -Login utente@alias -Port 2222
 .NOTES
     Usare una console Windows interattiva e un host SSH gia' verificato.
     Attendere il messaggio di disponibilita' prima di collegare il gioco.

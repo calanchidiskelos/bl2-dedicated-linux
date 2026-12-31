@@ -3,13 +3,13 @@
 .SYNOPSIS
     Collega un solo Borderlands 2 gia' aperto alla prova LAN autorizzata.
 .EXAMPLE
-    .\BL2-LAN.ps1 -Login uculu@alias
+    .\BL2-LAN.ps1 -Login utente@alias
 .EXAMPLE
-    .\BL2-LAN.ps1 -Login uculu@alias -Port 2222
+    .\BL2-LAN.ps1 -Login utente@alias -Port 2222
 .EXAMPLE
-    .\BL2-LAN.ps1 -Login uculu@alias -Reconnect
+    .\BL2-LAN.ps1 -Login utente@alias -Reconnect
 .EXAMPLE
-    .\BL2-LAN.ps1 -Login uculu@alias -Reconnect -RoundTrip
+    .\BL2-LAN.ps1 -Login utente@alias -Reconnect -RoundTrip
 .NOTES
     Usare una console Windows interattiva e un host SSH gia' verificato.
     Avviare il gioco normalmente con SHiFT. Attendere prima della ricerca LAN.

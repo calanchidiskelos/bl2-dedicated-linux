@@ -108,6 +108,6 @@ Il confronto svolto sui registri di otto prove distingue le applicazioni complet
 
 ## Riproduzione e limiti
 
-Le opzioni complete e la preparazione del client privato sono nel [README](README.md). Il comando `python3 -B -m unittest -q` ha superato 424 test. Una prova con datagrammi sintetici su loopback isolato ha verificato due cambi di porta consecutivi nella stessa sessione. Le prove con il gioco richiedono un ambiente già configurato, una copia propria del gioco e un riferimento di campagna compatibile.
+Le opzioni complete e la preparazione del client privato sono nella [guida ai viaggi](../VIAGGI.md) e nella [guida LAN](../LABORATORIO.md#client-lan-su-windows). Il comando `python3 -B -m unittest -q` ha superato 424 test. Una prova con datagrammi sintetici su loopback isolato ha verificato due cambi di porta consecutivi nella stessa sessione. Le prove con il gioco richiedono un ambiente già configurato, una copia propria del gioco e un riferimento di campagna compatibile.
 
 La sequenza si ferma dopo il ritorno a The Dust. Non sono stati verificati cicli illimitati, altre destinazioni, diversi giocatori, accesso pubblico o salvataggio dei progressi del mondo. Il laboratorio non ha aperto porte pubbliche né modificato il firewall.

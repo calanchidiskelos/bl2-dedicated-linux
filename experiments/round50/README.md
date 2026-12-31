@@ -30,7 +30,7 @@ python3 -I -B experiments/round50/prepare.py "$labdir/bl2-round50"
 
 Le prove reali richiedono due ambienti Steam già configurati e isolati, la versione Windows di BL2 e una copia di prova del proprio salvataggio. Il pacchetto esclude i dati privati, i giochi e le sessioni. I limiti di memoria, le attese e il controllo del livello 50 sono specifici della copia sperimentale. La radice conserva i controlli del profilo di livello 51.
 
-Nel laboratorio il dedicato usa la campagna completa e le opzioni di andata e ritorno documentate nella [guida al ritorno](../../RITORNO-DUST.md) con `--native-rejoin --recover-dust`. Impostare insieme `BL2_LAB_RESUME=1` e `BL2_SELECTION_RECOVERY=1` solo sulla copia generata. Di base il laboratorio usa l'avvio rapido dopo almeno 10 secondi di selezione valida e il conto alla rovescia di 5 secondi. I timeout del driver nella copia sono 120 secondi.
+Nel laboratorio il dedicato usa la campagna completa e le opzioni di andata e ritorno documentate nella [guida al ritorno](../../docs/rapporti/RITORNO-DUST.md) con `--native-rejoin --recover-dust`. Impostare insieme `BL2_LAB_RESUME=1` e `BL2_SELECTION_RECOVERY=1` solo sulla copia generata. Di base il laboratorio usa l'avvio rapido dopo almeno 10 secondi di selezione valida e il conto alla rovescia di 5 secondi. I timeout del driver nella copia sono 120 secondi.
 
 Il codice nella directory `guest` va nel laboratorio separato del secondo client, accanto a `bl2-round50`. Il launcher `guest_peer.py trip` verifica l'ambiente di rete privato e il gruppo di processi della prova. È specifico della configurazione locale. Il ramo di recupero ammette una ricerca solo dopo il segnale verificato dal server.
 
