@@ -11,6 +11,8 @@ if 'lt_package' not in globals():
 
 GT_MAPS=('Interlude_P','SanctuaryAir_P','Interlude_P')
 GT_STATIONS=('sanctuary','interlude')
+GT_REJOIN_WAIT=10
+GT_FIRST_MAP_WAIT=40
 GT_GUARDS={
     'ServerTeleportPlayerToStation':('StationDefinition',),
     'InitiateTravel':('InstigatingPlayer','StationDefinitionName','Behavior','EventInterface','StationDefinition'),
@@ -92,6 +94,9 @@ class GuestTravel:
         if round_trip and not (reconnect and cleanup and (not loader.route or keep_lan)):
             raise ValueError('Round trip requires cleanup and an active LAN session')
         self.round_trip=round_trip
+        self.ready_since=None
+        self.shortened=False
+        self.eligible_since=None
         self.return_ready=False
         self.cleanup_requested=False
         self.protect=protect and not reconnect
@@ -422,13 +427,31 @@ class GuestTravel:
             if package==GT_MAPS[self.leg].lower():self.arrive(world,engine,package)
             return
         if package!=GT_MAPS[self.leg-1].lower() or self.phase=='armed':return
-        if self.phase=='waiting' and not world.Game.NumPlayers:return
+        if self.phase=='waiting' and not world.Game.NumPlayers:
+            self.ready_since=None
+            return
         pc=self.guest(world,engine)
         if pc is None:
+            self.ready_since=None
             self.describe(world,engine)
             if self.phase=='queued' and time.monotonic()-self.since>8:self.stop('unsafe_player')
             return
         if self.phase=='waiting':
+            if self.round_trip:
+                # Let the first spawn settle. Never queue a terminal request
+                # made during this window, even if the player later qualifies.
+                if pc.Pawn.Weapon is None:
+                    self.ready_since=None
+                    return
+                now=time.monotonic()
+                if self.ready_since is None:
+                    self.ready_since=(now,world.TimeSeconds)
+                    self.emit('first_equipped',world=package,seconds=round(world.TimeSeconds,3))
+                    return
+                elapsed=now-self.ready_since[0]
+                simulated=world.TimeSeconds-self.ready_since[1]
+                if min(elapsed,simulated)<GT_FIRST_MAP_WAIT:return
+                self.emit('first_wait',world=package,waited=round(elapsed,3),simulated=round(simulated,3))
             if not self.verify(world):return self.stop('initial_campaign')
             self.phase='armed'
             self.emit('armed',world=package)
@@ -462,6 +485,7 @@ class GuestTravel:
         self.phase='travelling'
         self.cleanup_requested=False
         self.shortened=False
+        self.eligible_since=None
         self.prior_counts={}
         self.pending=None
         self.last_health=-100
@@ -473,6 +497,25 @@ class GuestTravel:
         destination=GT_MAPS[self.leg]
         self.emit('departure',world=package,destination=destination)
         self.change_map(world,destination)
+
+    def network_counts(self,world,stage):
+        # Never retain an object from either map or log an address / player name.
+        if not self.round_trip:return
+        counts={}
+        for name in ('Engine.NetDriver','Engine.NetConnection','Engine.ActorChannel',
+                     'IpDrv.TcpNetDriver','IpDrv.TcpipConnection',
+                     'OnlineSubsystemSteamworks.IpNetDriverSteamworks',
+                     'OnlineSubsystemSteamworks.IpNetConnectionSteamworks'):
+            try:
+                count=0
+                for obj in self.sdk.find_all(name):
+                    if not str(obj.Name).startswith('Default__'):count+=1
+                    if count>=4096:break
+                counts[name]=count
+            except Exception:
+                counts[name]=None
+        self.emit('network_counts',stage=stage,world=lt_package(world),
+                  seconds=round(world.TimeSeconds,3),counts=counts)
 
     def prepare_empty(self,world,engine):
         package=GT_MAPS[self.leg].lower()
@@ -486,6 +529,7 @@ class GuestTravel:
                   interval=iw_scalar(iw_get(engine,'TimeBetweenPurgingPendingKillObjects')))
         if iw_route(fn)!='Engine.WorldInfo:ForceGarbageCollection' or fields!=[('bFullPurge','BoolProperty')]:
             return self.stop('cleanup_signature')
+        self.network_counts(world,'before_first')
         self.cleanup_requested=True
         world.ForceGarbageCollection(True)
         self.emit('cleanup_requested',world=package,seconds=round(world.TimeSeconds,3),
@@ -499,6 +543,7 @@ class GuestTravel:
             if iw_start_pair(world)!=dict(game_state=2,gri_state=2) or not self.verify(world):
                 return self.stop('selection_lost')
             if self.cleanup and not self.cleanup_requested:return self.stop('cleanup_missing')
+            self.network_counts(world,'before_reopen')
             if self.keep_lan and not self.lan_verified(world,'reopen'):return self.stop('lan_on_arrival')
             self.phase='rejoining'
             self.prior_counts=dict(self.seed.watch.guest_counts)
@@ -533,6 +578,30 @@ class GuestTravel:
         if state!=self.last_state:
             self.last_state=state
             self.emit('state',**state)
+
+    def selection(self,world,package,pri,counts):
+        # Keep the engine countdown running. Only shorten it once, after
+        # observing the remote selection and rechecking it on the new map.
+        if self.shortened:return
+        if (pri is None or pri.ExpLevel!=51 or not pri.Owner or pri.Owner.WorldInfo!=world
+                or not gp_timer(world,pri.Owner,counts)):
+            self.eligible_since=None
+            return
+        if self.round_trip:
+            now=time.monotonic()
+            if self.eligible_since is None:
+                self.eligible_since=(now,world.TimeSeconds)
+                self.emit('selection_ready',world=package,seconds=round(world.TimeSeconds,3))
+                return
+            elapsed=now-self.eligible_since[0]
+            simulated=world.TimeSeconds-self.eligible_since[1]
+            if min(elapsed,simulated)<GT_REJOIN_WAIT:return
+        self.shortened=True
+        world.Game.SetStartGameTimer(world.Game.CharacterSelectQuickStartTimeInSeconds)
+        if self.round_trip:
+            self.emit('quick_start',world=package,seconds=round(world.TimeSeconds,3),
+                      waited=round(elapsed,3),simulated=round(simulated,3),
+                      timer=iw_scalar(iw_get(world.Game,'StartGameTimer')))
 
     def arrive(self,world,engine,package):
         self.describe(world,engine)
@@ -573,12 +642,9 @@ class GuestTravel:
         if self.phase=='reopening':return self.reopen(world,engine,package)
         if self.phase=='rejoining':
             pri=iw_remote_pri(world,engine)
-            if pri is None:return
             counts={k:v-self.prior_counts.get(k,0) for k,v in self.seed.watch.guest_counts.items()}
-            if (pri.ExpLevel==51 and pri.Owner and pri.Owner.WorldInfo==world
-                    and not getattr(self,'shortened',False) and gp_timer(world,pri.Owner,counts)):
-                self.shortened=True
-                world.Game.SetStartGameTimer(world.Game.CharacterSelectQuickStartTimeInSeconds)
+            self.selection(world,package,pri,counts)
+            if pri is None:return
             if not all(counts.get(k,0)>0 for k in ('ApplyPlayerSaveGameData','ApplyInventorySaveGameData',
                                                     'ApplyWeaponSaveGameData')):return
         if self.first is not None and time.monotonic()-self.first<4:return

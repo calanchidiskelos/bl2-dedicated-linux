@@ -284,6 +284,124 @@ def roundtrip_timeline(travel, worlds):
     return result
 
 
+def _selection_wait(travel, leg):
+    """CLI diagnostic only. A later disconnect cannot undo a measured wait."""
+    result = dict(verified=False, waited=None, simulated=None, timer=None)
+    if not isinstance(travel, (list, tuple)) or any(not isinstance(r, dict) for r in travel):
+        return result
+    rows = [r for r in travel if _counts(r, leg=leg)]
+    starts = [r for r in rows if r.get('event') == 'quick_start']
+    if len(starts) != 1:
+        return result
+    quick = starts[0]
+    for key in ('waited', 'simulated', 'timer'):
+        if _time(quick.get(key)):
+            result[key] = quick[key]
+    if (result['timer'] != 5 or any(result[k] is None or result[k] < 10
+                                     for k in ('waited', 'simulated'))):
+        return result
+    reopen = ready = None
+    started = False
+    last_wall = last_game = -1
+    for row in rows:
+        event = row.get('event')
+        wall = row.get('wall')
+        if 'wall' in row:
+            if not _time(wall) or wall < last_wall:
+                return result
+            last_wall = wall
+        if event not in ('reopen', 'selection_ready', 'quick_start'):
+            if not started and (
+                    event in ('confirmed', 'settled', 'stable', 'failed', 'error') or 'error' in row):
+                return result
+            continue
+        if started or row.get('world') != _ROUTE[leg] or not _time(wall) or 'error' in row:
+            return result
+        if event == 'reopen':
+            if (reopen is not None or row.get('verified') is not True
+                    or not _counts(row, local=0, players=0, missions=287, stations=73)):
+                return result
+            reopen = wall
+            continue
+        game = row.get('seconds')
+        if reopen is None or wall <= reopen or not _time(game) or game < last_game:
+            return result
+        last_game = game
+        if event == 'selection_ready':
+            ready = row
+            continue
+        if ready is None:
+            return result
+        # Both timestamps are rounded to milliseconds. The wall timestamp is
+        # written after the timer call, whereas waited is measured before it.
+        elapsed = round(wall - ready['wall'], 3)
+        simulated = round(game - ready['seconds'], 3)
+        if (min(elapsed, simulated) < 10 or abs(elapsed - quick['waited']) > 0.05
+                or round(abs(simulated - quick['simulated']), 6) > 0.001):
+            return result
+        started = True
+    result['verified'] = started
+    return result
+
+
+_SAVE_EVENTS = ('ClientPublishCachedSaveGameToPRI', 'ServerUpdatePRIWithSaveGame',
+                'ClientApplySaveGame', 'ServerItemSaveGameDataCompleted', 'ServerSetSaveGameData',
+                'ApplyPlayerSaveGameData', 'ApplyWeaponSaveGameData', 'ApplyInventorySaveGameData')
+
+
+def _admissions(startup, worlds):
+    """Split cumulative callbacks at prelogin, never credit a previous visit to Dust."""
+    if not all(isinstance(log, (list, tuple)) and all(isinstance(r, dict) for r in log)
+               for log in (startup, worlds)):
+        return []
+    registered = {r['guest_registered'] for r in startup if isinstance(r.get('guest_registered'), str)}
+    if not registered.issuperset(_SAVE_EVENTS):
+        return []
+    # These two clocks have different origins. Match only a complete, ordered
+    # sequence of prelogins and admissions in the single-slot session.
+    seen = []
+    for row in worlds:
+        event = row.get('event')
+        if event not in ('begin/Engine.GameInfo:PreLogin', _LOGIN[-1]):
+            continue
+        index, stage = divmod(len(seen), 2)
+        if (index >= len(_ROUTE) or event != ('begin/Engine.GameInfo:PreLogin', _LOGIN[-1])[stage]
+                or str(row.get('world')).lower() != _ROUTE[index]
+                or not _counts(row, net=1, local=0, players=stage)):
+            return []
+        seen.append(event)
+    if not seen or len(seen) % 2:
+        return []
+    snapshots = []
+    for row in startup:
+        if row.get('guest_boundary') == 'after_logout':
+            continue
+        if 'guest_boundary' not in row and 'before_logout' not in row:
+            continue
+        if (not _time(row.get('t')) or not isinstance(row.get('observed_events'), dict)
+                or snapshots and (row['t'] <= snapshots[-1]['t'] or 'before_logout' in snapshots[-1])):
+            return []
+        if 'before_logout' in row:
+            if not snapshots or 'guest_boundary' in row:
+                return []
+        elif row.get('guest_boundary') != 'prelogin' or not _counts(row, players=0):
+            return []
+        snapshots.append(row)
+    if sum('guest_boundary' in r for r in snapshots) != len(seen) // 2:
+        return []
+    results = []
+    for index, (start, end) in enumerate(zip(snapshots, snapshots[1:])):
+        delta = {}
+        for key in _SAVE_EVENTS:
+            a, b = (s['observed_events'].get(key, 0) for s in (start, end))
+            if type(a) is not int or type(b) is not int or not 0 <= a <= b:
+                return []
+            delta[key] = b - a
+        results.append(dict(world=_ROUTE[index], callbacks=delta,
+                            applied=all(delta[k] > 0 for k in _SAVE_EVENTS[-3:])))
+    return results
+
+
 if __name__ == '__main__':
     import argparse
     import json
@@ -297,5 +415,9 @@ if __name__ == '__main__':
     for index, folder in enumerate(args.folders, 1):
         travel, worlds = (observations(folder / (key + '.jsonl')) for key in ('guest_travel', 'world'))
         both = args.roundtrip or any(isinstance(row, dict) and _counts(row, leg=2) for row in travel)
-        assess = roundtrip_timeline if both else timeline
-        print(json.dumps(dict(trial=index, **assess(travel, worlds)), sort_keys=True))
+        report = roundtrip_timeline(travel, worlds) if both else timeline(travel, worlds)
+        if both:
+            report['admissions'] = _admissions(observations(folder / 'startup.jsonl'), worlds)
+            for leg, name in enumerate(('outbound', 'inbound'), 1):
+                report[name]['selection_wait'] = _selection_wait(travel, leg)
+        print(json.dumps(dict(trial=index, **report), sort_keys=True))

@@ -9,7 +9,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from reconnect_evidence import rejoined, roundtrip_timeline, sustained, timeline
+from reconnect_evidence import (_SAVE_EVENTS, _admissions, _selection_wait, rejoined,
+                                roundtrip_timeline, sustained, timeline)
 from test_guest_travel_evidence import AIR, DUST, step, tick
 
 
@@ -235,7 +236,7 @@ class ReconnectEvidence(unittest.TestCase):
         rows, worlds = self.roundtrip()
         rows[-8] = dict(rows[-8], wall=rows[-9]['wall'])
         def cli(travel, *args):
-            logs = {'world': worlds, 'guest_travel': travel}
+            logs = {'world': worlds, 'guest_travel': travel, 'startup': []}
             observer = SimpleNamespace(observations=lambda path: logs[path.stem])
             output = io.StringIO()
             with patch.dict(sys.modules, steam_session=observer), contextlib.redirect_stdout(output), \
@@ -245,10 +246,77 @@ class ReconnectEvidence(unittest.TestCase):
 
         self.assertTrue(cli(rows)['inbound']['sustained'])
         self.assertTrue(cli(self.stable)['sustained'])
+        self.assertNotIn('selection_wait', cli(self.stable))
+        self.assertNotIn('selection_wait', roundtrip_timeline(rows, worlds)['outbound'])
         partial = cli(self.stable, '--roundtrip')
         self.assertTrue(partial['outbound']['sustained'])
         self.assertFalse(partial['rejoined'])
         self.assertFalse(partial['sustained'])
+        self.assertEqual(partial['inbound']['selection_wait'],
+                         dict(verified=False, waited=None, simulated=None, timer=None))
+        failed = rows[:-4] + [
+            dict(step('selection_ready', 2, DUST, 122), seconds=9),
+            dict(step('quick_start', 2, DUST, 132.1), seconds=19.05,
+                 waited=10.1, simulated=10.05, timer=5),
+            step('failed', 2, DUST, 135)]
+        report = cli(failed)
+        self.assertTrue(report['outbound']['sustained'])
+        self.assertFalse(report['inbound']['rejoined'])
+        self.assertFalse(report['outbound']['selection_wait']['verified'])
+        self.assertEqual(report['inbound']['selection_wait'],
+                         dict(verified=True, waited=10.1, simulated=10.05, timer=5))
+
+    def test_admissions_do_not_credit_an_earlier_spawn_to_a_failed_return(self):
+        startup = [dict(guest_registered=k) for k in _SAVE_EVENTS]
+        worlds = []
+        for i, world in enumerate((DUST, AIR, DUST)):
+            startup.append(dict(guest_boundary='prelogin', players=0, t=i,
+                                observed_events={k: i for k in _SAVE_EVENTS}))
+            worlds.extend([tick(i*10, world, 1, event='begin/Engine.GameInfo:PreLogin', players=0),
+                           *login(i*10+1, world, 2)])
+        self.assertEqual(len(_admissions(startup, worlds)), 2)
+        counts = {k: 3 if k in _SAVE_EVENTS[:3] else 2 for k in _SAVE_EVENTS}
+        counts['private'] = 9999
+        startup.append(dict(before_logout={}, t=3, observed_events=counts))
+        result = _admissions(startup, worlds)
+        self.assertEqual([x['applied'] for x in result], [True, True, False])
+        self.assertEqual(result[-1]['callbacks']['ClientApplySaveGame'], 1)
+        self.assertEqual(result[-1]['callbacks']['ServerSetSaveGameData'], 0)
+        self.assertNotIn('private', repr(result))
+        self.assertFalse(_admissions(startup, worlds[:-1]))
+        self.assertFalse(_admissions(startup[1:], worlds))
+        self.assertFalse(_admissions(startup + [startup[-1]], worlds))
+        for value in (True, 1, -1, None):
+            counts['ServerSetSaveGameData'] = value
+            self.assertFalse(_admissions(startup, worlds))
+
+    def test_selection_wait_uses_latest_eligibility_and_checks_both_clocks(self):
+        reopen = self.travel[3]
+        ready = dict(step('selection_ready', 1, AIR, 22), seconds=9)
+        retry = dict(ready, wall=23, seconds=10)
+        quick = dict(step('quick_start', 1, AIR, 33.002), seconds=20,
+                     waited=10, simulated=10, timer=5)
+        valid = [reopen, ready, retry, quick]
+        self.assertTrue(_selection_wait(valid, 1)['verified'])
+        self.assertFalse(_selection_wait(valid, 2)['verified'])
+        for field, value in dict(seconds=19.999, wall=32.999, timer=6, simulated=9.999,
+                                 waited=9.999, leg=True, world=DUST, error='invalid').items():
+            with self.subTest(field=field):
+                bad = valid[:-1] + [dict(quick, **{field: value})]
+                self.assertFalse(_selection_wait(bad, 1)['verified'])
+        for field in ('seconds', 'wall', 'timer', 'waited', 'simulated'):
+            for value in (None, float('inf'), float('nan'), True, '10'):
+                bad = valid[:-1] + [dict(quick, **{field: value})]
+                self.assertFalse(_selection_wait(bad, 1)['verified'])
+        for bad in (valid[:-1], valid[1:], valid + [quick], valid + [retry],
+                    [reopen, quick], [reopen, ready, quick], [ready, reopen, retry, quick],
+                    [reopen, retry, ready, quick], [reopen, retry, reopen, quick],
+                    [reopen, dict(retry, world=DUST), quick],
+                    [reopen, dict(retry, seconds=9.5), quick],
+                    [reopen, retry, self.travel[4], quick],
+                    [reopen, retry, dict(event='failed', leg=1), quick],
+                    [dict(reopen, verified=False), retry, quick]):
+            self.assertFalse(_selection_wait(bad, 1)['verified'])
 
     def test_roundtrip_reports_partial_without_reusing_first_stable(self):
         rows, worlds = self.roundtrip()

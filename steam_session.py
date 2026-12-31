@@ -262,7 +262,8 @@ def roundtrip_gate(rows,*,empty=False):
     """Keep the original relay open between trips. Pause on each real departure."""
     phase='open'
     leg=1
-    ready=cleaned=stable=False
+    ready=stable=False
+    cleanup_left=None
     for r in rows:
         if not isinstance(r,dict) or 'error' in r or type(r.get('leg')) is not int:return 'failed'
         event=r.get('event')
@@ -270,7 +271,8 @@ def roundtrip_gate(rows,*,empty=False):
         if r['leg']!=leg:
             if not (leg==1 and stable and r['leg']==2):return 'failed'
             leg=2
-            ready=cleaned=stable=False
+            ready=stable=False
+            cleanup_left=None
         src,dst=TRIP_MAPS[leg-1:leg+1]
         prior,pause,opened=('open','pause','reopen') if leg==1 else ('reopen','pause2','reopen2')
         if event=='armed':
@@ -280,16 +282,23 @@ def roundtrip_gate(rows,*,empty=False):
             if (phase!=prior or not (ready or empty) or r.get('world')!=src.lower()
                     or r.get('destination')!=dst):return 'failed'
             phase=pause
-        elif event in ('cleanup_requested','reopen','stable','empty_stable'):
+        elif event in ('cleanup_requested','cleanup_followup','reopen','stable','empty_stable'):
             if r.get('world')!=dst.lower() or r.get('local')!=0:return 'failed'
             if event=='cleanup_requested':
-                if phase!=pause or cleaned or r.get('players')!=0:return 'failed'
-                cleaned=True
+                if phase!=pause or cleanup_left is not None or r.get('players')!=0:return 'failed'
+                requests=r.get('requests',1)
+                if type(requests) is not int or requests not in (1,2):return 'failed'
+                cleanup_left=requests-1
+                continue
+            if event=='cleanup_followup':
+                if (phase!=pause or cleanup_left!=1 or r.get('players')!=0
+                        or type(r.get('requests')) is not int or r['requests']!=2):return 'failed'
+                cleanup_left=0
                 continue
             if r.get('verified') is not True or r.get('missions')!=287 or r.get('stations')!=73:
                 return 'failed'
             if event=='reopen':
-                if phase!=pause or not cleaned or r.get('players')!=0:return 'failed'
+                if phase!=pause or cleanup_left!=0 or r.get('players')!=0:return 'failed'
                 phase=opened
             else:
                 if phase!=opened or stable or empty!=(event=='empty_stable'):return 'failed'

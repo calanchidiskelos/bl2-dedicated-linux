@@ -1,6 +1,6 @@
 # BL2 Dedicated Linux
 
-**Viaggio rapido** · La prova con pulizia anticipata ha mantenuto il giocatore a Sanctuary per 142,51 secondi fino all'uscita volontaria. La modalità sperimentale `--round-trip` aggiunge il ritorno a The Dust nello stesso processo. Il profilo ordinario della campagna completa mantiene bloccati i viaggi al terminale. Vedi [risultati e limiti](ANDATA-RITORNO.md) e [confronto dei primi tentativi](VIAGGIO-OSPITE.md).
+**Viaggio rapido sperimentale.** Il dedicato ha completato The Dust → Sanctuary → The Dust senza riavviarsi. Nell'ultima prova con un giocatore l'andata è rimasta stabile. Al ritorno il PC ha visualizzato The Dust, poi ha perso la connessione prima del caricamento dell'arma e dell'inventario. Il profilo ordinario mantiene bloccati i viaggi al terminale. Vedi [risultati e limiti](ANDATA-RITORNO.md) e [confronto dei primi tentativi](VIAGGIO-OSPITE.md).
 
 ## Campagna completata e stazioni su The Dust
 
@@ -30,6 +30,16 @@ Il profilo `--round-trip` autorizza una sequenza The Dust → Sanctuary → The 
 3. Entrare una sola volta dalla lista LAN. Attendere `armed` per la tratta 1. A piedi al terminale scegliere Sanctuary una volta. Attendere il rientro automatico senza fare una seconda ricerca. Non confermare salti di missione o sovrascritture di altri personaggi.
 4. A Sanctuary attendere `stable` per la tratta 1 e poi `armed` per la tratta 2 nel registro `guest_travel.jsonl`. Il ritorno resta bloccato fino a quel momento. Scegliere The Dust una sola volta e attendere la seconda riconnessione. Verificare in entrambe le mappe il livello, l'equipaggiamento e il movimento.
 5. Attendere `stable` per la tratta 2 prima di uscire dal menu con il personaggio di prova. Per ciascuna tratta il controllo richiede due conferme del personaggio e almeno 75 secondi di simulazione e di tempo reale dopo la seconda conferma. Un terzo viaggio resta bloccato. Il comando `python3 -B -m reconnect_evidence --roundtrip trial-XXXXXXXX/observer` mostra gli esiti delle due tratte separatamente. Sostituire il nome della cartella con quello indicato dal laboratorio. Verificare anche `same_process`, `reconnect_traffic`, `rejoined` e `sustained` nel risultato finale.
+
+Con `--round-trip` la prima partenza è abilitata dopo almeno 40 secondi di tempo reale e di simulazione dal rilevamento del personaggio equipaggiato a The Dust. Il server riparte da zero se durante un controllo il giocatore manca o perde i requisiti. Le richieste anticipate non vengono accodate. Il registro indica la prima lettura con `first_equipped` e la durata con `first_wait`. Prima di usare il terminale attendere comunque `armed`.
+
+Il server richiede una pulizia a mappa vuota per tratta. L'evento `cleanup_requested` non garantisce che il motore abbia eliminato tutti gli oggetti in sospeso. Le righe `network_counts` riportano solo il numero di oggetti rilevati per classe. Un valore nullo indica che la lettura non era disponibile.
+
+Durante i due rientri il server attende almeno 10 secondi, sia reali sia di simulazione, fra la selezione idonea del personaggio e la richiesta di avvio rapido. Se il personaggio perde i requisiti, il conteggio ricomincia alla successiva verifica positiva. BL2 continua a elaborare la partita durante l'attesa e il suo conto alla rovescia rimane attivo. La modifica non riguarda l'ingresso iniziale o il viaggio singolo.
+
+Nel riepilogo di `reconnect_evidence --roundtrip`, controllare `selection_wait` sia in `outbound` sia in `inbound`. Il campo `verified` attesta l'attesa misurata sui due orologi e la lettura del timer da cinque secondi. Controllare separatamente `sustained` per la permanenza del giocatore. La sola comparsa dell'arma può precedere una disconnessione.
+
+Il campo `admissions` confronta i contatori di `startup.jsonl` tra ingressi consecutivi e prima dell'uscita. Mostra solo intervalli conclusi. La prima e l'ultima visita a The Dust sono separate. `applied` richiede nuove chiamate osservate per personaggio, arma e inventario durante lo stesso ingresso. Una lista vuota indica dati insufficienti o incoerenti. Questi contatori descrivono gli eventi osservati sulla VPS e non provano che il PC abbia scritto un salvataggio.
 
 ### Viaggio singolo sperimentale con un ospite
 

@@ -203,6 +203,20 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.t.phase,'failed')
         self.t.emit.assert_called_once_with('failed',reason='cleanup_missing')
 
+    def test_network_sample_keeps_only_counts_or_unknown(self):
+        self.t.round_trip=True
+        self.w.TimeSeconds=10
+        def find(cls):
+            if cls=='Engine.NetConnection':raise LookupError()
+            return iter([Obj(Name='Default__object'),Obj(Name='private_name')])
+        self.sdk.find_all.side_effect=find
+        self.t.network_counts(self.w,'before_first')
+        record=self.t.emit.call_args.kwargs
+        self.assertNotIn('private_name',repr(record))
+        self.assertIsNone(record['counts']['Engine.NetConnection'])
+        self.assertEqual(record['counts']['Engine.NetDriver'],1)
+        self.assertTrue(all(v is None or type(v) is int for v in record['counts'].values()))
+
     def test_reopening_needs_four_seconds_of_valid_selection(self):
         self.t.phase='reopening'
         self.t.restored=200
@@ -265,10 +279,76 @@ class TerminalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gt.gt_layers(self.w,'interlude_p')
 
+    def test_selection_rechecks_new_map_and_both_clocks(self):
+        trial=self.t
+        trial.shortened=False
+        trial.round_trip=True
+        pri=Obj(ExpLevel=51,Owner=self.pc)
+        self.game.CharacterSelectQuickStartTimeInSeconds=5
+        self.game.SetStartGameTimer=Mock()
+        def check(wall,seconds,player=pri):
+            self.w.TimeSeconds=seconds
+            with patch.object(gt.time,'monotonic',return_value=wall):
+                trial.selection(self.w,'sanctuaryair_p',player,{})
+        with patch.object(gt,'gp_timer',return_value=True) as ready:
+            check(1,1)
+            check(11,10)
+            check(12,11,None)
+            check(13,12)
+            check(22,23)
+            ready.return_value=False
+            check(23,24)
+            self.assertIsNone(trial.eligible_since)
+            ready.return_value=True
+            check(24,25)
+            self.game.SetStartGameTimer.assert_not_called()
+            check(34,35)
+            check(45,46)
+            self.game.SetStartGameTimer.assert_called_once_with(5)
+
+    def test_single_trip_uses_existing_selection_timer_without_wait(self):
+        self.t.shortened=False
+        self.game.CharacterSelectQuickStartTimeInSeconds=5
+        self.game.SetStartGameTimer=Mock()
+        with patch.object(gt,'gp_timer',return_value=True):
+            self.t.selection(self.w,'sanctuaryair_p',Obj(ExpLevel=51,Owner=self.pc),{})
+        self.game.SetStartGameTimer.assert_called_once_with(5)
+
     def test_round_trip_empty_and_connected(self):
         for guest in (False,True):
             with self.subTest(guest=guest):
                 self.simulate_round_trip(guest)
+
+    def test_first_wait_requires_continuous_ready_guest_and_fresh_terminal_request(self):
+        trial=self.t
+        trial.round_trip=trial.reconnect=trial.cleanup=True
+        trial.phase='waiting'
+        self.pc.Pawn=Obj(Weapon=object())
+        self.game.bUseSeamlessTravel=True
+        def tick(wall,seconds):
+            self.w.TimeSeconds=seconds
+            with patch.object(gt.time,'monotonic',return_value=wall):
+                trial.tick(self.w,None)
+        tick(1,1)
+        self.request()
+        tick(41,40)
+        self.assertEqual(trial.phase,'waiting')
+        self.pc.Pawn.Weapon=None
+        tick(42,41)
+        self.assertIsNone(trial.ready_since)
+        self.pc.Pawn.Weapon=object()
+        tick(43,42)
+        self.game.NumPlayers=0
+        tick(50,49)
+        self.game.NumPlayers=1
+        tick(51,50)
+        tick(90,91)
+        self.assertEqual(trial.phase,'waiting')
+        tick(91,92)
+        self.assertEqual(trial.phase,'armed')
+        self.w.ServerTravel.assert_not_called()
+        self.request()
+        self.assertEqual(trial.phase,'queued')
 
     def simulate_round_trip(self,guest):
         clock=100
@@ -376,6 +456,10 @@ class TerminalTests(unittest.TestCase):
                     self.assertEqual(trial.phase,'rejoining')
                     self.game.NumPlayers=1
                     timer()
+                    self.assertEqual(self.game.SetStartGameTimer.call_count,leg-1)
+                    clock+=10
+                    self.w.TimeSeconds+=10
+                    timer()
                     self.assertEqual(self.game.SetStartGameTimer.call_count,leg)
                     self.assertIsNone(trial.first)
                     for name in ('ApplyPlayerSaveGameData','ApplyInventorySaveGameData','ApplyWeaponSaveGameData'):
@@ -394,7 +478,7 @@ class TerminalTests(unittest.TestCase):
                 self.assertFalse(trial.stable)
                 self.assertEqual(self.w.ServerTravel.call_count,leg)
                 clock+=10
-                self.w.TimeSeconds=90
+                self.w.TimeSeconds=100
                 timer()
                 if guest and leg==1:
                     self.assertEqual((trial.phase,trial.leg),('armed',2))
@@ -411,9 +495,13 @@ class TerminalTests(unittest.TestCase):
         for event in ('departure','cleanup_requested','reopen','stable' if guest else 'empty_stable'):
             self.assertEqual([r['leg'] for r in rows if r['event']==event],[1,2])
         if guest:
+            self.assertEqual([r['waited'] for r in rows if r['event']=='quick_start'],[10,10])
             self.assertEqual([(r['leg'],r['world']) for r in rows if r['event']=='armed'],[(2,'sanctuaryair_p')])
+            self.assertEqual([(r['leg'],r['world']) for r in rows if r['event']=='quick_start'],
+                             [(1,'sanctuaryair_p'),(2,'interlude_p')])
             self.assertEqual([r['leg'] for r in rows if r['event']=='confirmed'],[1,1,2,2])
         else:
+            self.assertFalse(any(r['event']=='quick_start' for r in rows))
             self.assertEqual([(r['leg'],r['stage']) for r in rows if r['event']=='lan_check'],
                              [(i,s) for i in (1,2) for s in ('departure','reopen','retained')])
 

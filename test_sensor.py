@@ -55,3 +55,19 @@ class TravelSafetyTests(unittest.TestCase):
 
     def test_prelogin_shows_flags_only(self):
         self.simulate(prelogin=True,current='Glacial_P')
+
+    def test_round_trip_selection_precedes_actor_throttle_only_until_quick_start(self):
+        hooks=Record(Type=Record(POST=1),add_hook=Mock())
+        sdk=Record(hooks=hooks,find_object=lambda *args:object())
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules,{'unrealsdk':sdk}):
+            scope={'__file__':str(Path(tmp)/'__main__.py')}
+            exec(compile(Path(__file__).with_name('sensor.py').read_text(),'sensor.py','exec'),scope)
+            travel=Record(phase='rejoining',round_trip=True,reconnect=True,shortened=False,poll=Mock())
+            event='Engine.GameInfo:Timer'
+            scope.update(GUEST_TRAVEL=travel,events={event},last=float('inf'))
+            tick=scope['callback_for'](event)
+            for enabled,shortened in ((True,False),(True,True),(False,False)):
+                travel.round_trip=enabled
+                travel.shortened=shortened
+                tick(Record(WorldInfo=object()),None,None,None)
+            travel.poll.assert_called_once()

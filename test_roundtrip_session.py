@@ -68,6 +68,21 @@ class RoundTripTests(unittest.TestCase):
             rows[i][k]=v
             self.assertEqual(roundtrip_gate(leg(1)+rows),'failed')
 
+    def test_followup_cleanup_required_on_both_empty_maps_before_opening(self):
+        for empty in (True,False):
+            for number in (1,2):
+                rows=leg(number,empty)
+                index=next(i for i,row in enumerate(rows) if row['event']=='cleanup_requested')
+                rows[index]['requests']=2
+                initial=[] if number==1 else leg(1,empty)
+                def check(*extra):
+                    return roundtrip_gate(initial+rows[:index+1]+list(extra)+rows[index+1:],empty=empty)
+                follow=dict(rows[index],event='cleanup_followup')
+                self.assertEqual(check(),'failed')
+                self.assertEqual(check(follow,follow),'failed')
+                self.assertEqual(check(dict(follow,players=1)),'failed')
+                self.assertEqual(check(follow),'reopen' if number==1 else 'reopen2')
+
     def test_retention_before_and_after_each_change(self):
         rows=leg(1,True)+leg(2,True)
         self.assertTrue(retained_announcement(rows,round_trip=True))

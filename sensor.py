@@ -133,10 +133,13 @@ def callback_for(event):
     def on_event(obj,args,ret,func):
         global last
         if count>=MAX_ROWS:return
-        # A terminal request expires quickly. Actor samples can starve the
-        # regular global throttle, so give the next game timer priority.
+        # A terminal request expires quickly. During both reconnects, also
+        # check for a completed selection on the next game timer instead of
+        # waiting for the global sample throttle shared with actor events.
         if (GUEST_TRAVEL is not None and (GUEST_TRAVEL.phase=='queued'
-                or (GUEST_TRAVEL.reconnect and GUEST_TRAVEL.phase in ('travelling','reopening')))
+                or (GUEST_TRAVEL.reconnect and GUEST_TRAVEL.phase in ('travelling','reopening'))
+                or (GUEST_TRAVEL.round_trip and GUEST_TRAVEL.phase=='rejoining'
+                    and not GUEST_TRAVEL.shortened))
                 and event=='Engine.GameInfo:Timer'):
             try:
                 engine=unrealsdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
