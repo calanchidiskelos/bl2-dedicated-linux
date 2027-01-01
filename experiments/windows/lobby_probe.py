@@ -37,12 +37,26 @@ def flags(obj):
     return out
 
 
+STEP_HOOKS = ("StartProcess", "PerformStep", "CheckForTMS", "HttpInit",
+              "CompleteInitialization", "TriggerSparkInitializedDelegates")
+
+
 def spark_info(obj):
     out = dict(instance=obj is not None, init=read(lambda: obj.SparkInitialization is not None))
     for k in ("IsSparkEnabled", "IsShiftEnabled"):
         result = read(lambda: getattr(obj, k)())
         if type(result) is bool:
             out[k] = result
+    if "sp_health" in globals() and out["init"] is True:
+        values = read(lambda: sp_health(obj)["values"]) or {}
+        for key in ("IsInitializing", "IsInitialized", "IsDisabled", "IsTmsComplete", "Waiting"):
+            if type(values.get(key)) is bool:
+                out[key] = values[key]
+        if type(values.get("CurrentStep")) is int and 0 <= values["CurrentStep"] <= 255:
+            out["CurrentStep"] = values["CurrentStep"]
+        login = values.get("GetLoginStatus")
+        if login in ("LS_LoggedIn", "LS_NotLoggedIn", "LS_UsingLocalProfile"):
+            out["spark_login"] = login == "LS_LoggedIn"
     return out
 
 
@@ -204,7 +218,31 @@ class LobbyProbe:
             self.last, self.last_at = info, now
             self.log(event="sample", **info)
 
+    def install_steps(self):
+        """Attach before the first menu tick. No request or delegate is issued."""
+        hooks = self.sdk.hooks
+        last, installed = {}, []
+        def observer(key):
+            def post(_caller, _args, result, _fn):
+                try:
+                    code = int(result) if isinstance(result, int) and 0 <= result <= 255 else None
+                    if key not in last or last[key] != code:
+                        last[key] = code
+                        self.log(event="call", method=key, phase="post", code=code,
+                                 ok=result if type(result) is bool else None)
+                except Exception:
+                    pass
+            return post
+        for key in STEP_HOOKS:
+            target = "GearboxFramework.SparkInitializationProcess:" + key
+            name = "bl2_lobby_step_" + key
+            read(lambda: hooks.add_hook(target, hooks.Type.POST, name, observer(key)))
+            if read(lambda: hooks.has_hook(target, hooks.Type.POST, name)) is True:
+                installed.append(key)
+        self.log(event="api", role="spark_steps", methods=installed)
+
     def install(self):
+        read(self.install_steps)
         for path in ("Engine.PlayerController:PlayerTick", "Engine.GameInfo:Timer",
                      "WillowGame.WillowGameInfo:Timer", "Engine.GameInfo:PostBeginPlay",
                      "WillowGame.WillowPlayerController:PlayerTick", "Engine.Actor:Timer"):

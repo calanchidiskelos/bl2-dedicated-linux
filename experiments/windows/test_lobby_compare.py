@@ -15,6 +15,16 @@ class LobbyCompareTests(unittest.TestCase):
                   flags=dict(NumPublicConnections=0, NumPrivateConnections=1, bShouldAdvertise=False),
                   spark=dict(instance=True, init=False, IsShiftEnabled=True, IsSparkEnabled=False))
 
+    def test_steps_need_no_session_and_cannot_expose_arguments(self):
+        row = dict(event="call", method="StartProcess", phase="post", t=98, code=0,
+                   arguments="PRIVATE_VALUE")
+        report = compare([row, row | dict(t=99, method="PerformStep", code="PRIVATE_VALUE"),
+                          self.sample | dict(spark=dict(CurrentStep=0, IsTmsComplete=False,
+                                                        Waiting="PRIVATE_VALUE", step="PRIVATE_VALUE"))])
+        self.assertEqual([event["code"] for event in report["events"]], [0, None])
+        self.assertEqual(report["last_menu"]["spark"], dict(CurrentStep=0, IsTmsComplete=False))
+        self.assertNotIn("PRIVATE_VALUE", json.dumps(report))
+
     def test_local_settings_do_not_establish_remote_access_or_ui_privacy(self):
         result = compare([self.sample, self.sample | {"t": 103}])
         self.assertEqual(result["states"], {"0": 2})

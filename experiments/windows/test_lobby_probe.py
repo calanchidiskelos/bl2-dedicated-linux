@@ -66,6 +66,26 @@ class LobbyProbeTests(unittest.TestCase):
         self.clock.return_value = 100.0 + elapsed
         self.assertIsNone(self.probe.poll(self.pc, None, None, None))
 
+    def test_passive_step_comparison_and_early_hook(self):
+        self.probe.install_steps()
+        self.assertEqual(self.rows("api")[0]["methods"], list(lobby.STEP_HOOKS))
+        target, kind, _, observe = self.hooks.add_hook.call_args_list[0].args
+        self.assertEqual(target, "GearboxFramework.SparkInitializationProcess:StartProcess")
+        self.assertEqual(kind, self.hooks.Type.POST)
+        for result in (False, False, True):
+            self.assertIsNone(observe(self.spark, Record(secret=PRIVATE), result, None))
+        self.assertEqual([v["code"] for v in self.rows("call")], [0, 1])
+        self.spark.SparkInitialization = Record()
+        values = dict(GetLoginStatus="LS_LoggedIn", IsInitializing=True, CurrentStep=0,
+                      IsTmsComplete=False, receivers=[PRIVATE], Waiting=PRIVATE)
+        with patch.object(lobby, "sp_health", return_value={"values": values}, create=True):
+            self.tick()
+        info = self.rows("sample")[0]["spark"]
+        self.assertEqual(info["CurrentStep"], 0)
+        self.assertTrue(info["spark_login"])
+        self.assertFalse(info["IsTmsComplete"])
+        self.assertNotIn("Waiting", info)
+
     def test_local_menu_does_not_imply_started_online_game(self):
         self.tick()
         self.sdk.find_object.assert_called_with("WillowGame.WillowGameEngine", "Transient.WillowGameEngine_0")
@@ -222,13 +242,23 @@ class LobbyProbeTests(unittest.TestCase):
         installed = [call.args for call in self.hooks.add_hook.call_args_list]
         self.assertIn("Engine.PlayerController:PlayerTick", [entry[0] for entry in installed])
         self.assertIn("Engine.GameInfo:Timer", [entry[0] for entry in installed])
-        self.assertTrue(all(kind == 1 and cb == context["monitor"].poll for _, kind, _, cb in installed))
+        polls = [entry for entry in installed if entry[2] == "bl2_lobby_probe"]
+        steps = [entry for entry in installed if entry[2].startswith("bl2_lobby_step_")]
+        self.assertEqual(len(polls), 6)
+        self.assertEqual(len(installed), len(polls) + len(steps))
+        self.assertTrue(all(kind == 1 and cb == context["monitor"].poll for _, kind, _, cb in polls))
+        self.assertEqual([path for path, _, _, _ in steps],
+                         ["GearboxFramework.SparkInitializationProcess:" + k for k in lobby.STEP_HOOKS])
+        self.assertTrue(all(kind == 1 and callable(cb) for _, kind, _, cb in steps))
         self.sdk.find_object.assert_not_called()
 
     def test_sdk_file_entry_point_is_independent_of_module_name(self):
         context = {"__name__": "sdk_mods", "__file__": str(self.path.with_name("__main__.py"))}
         with patch.dict(sys.modules, unrealsdk=self.sdk):
-            exec(Path(lobby.__file__).read_text(encoding="utf-8"), context)
+            path = Path(lobby.__file__)
+            exec(path.with_name("spark_path.py").read_text(encoding="utf-8") + "\n"
+                 + path.read_text(encoding="utf-8"), context)
+        self.assertTrue(callable(context["sp_health"]))
         self.assertIn("monitor", context)
         self.assertTrue(context["monitor"].file.is_absolute())
         self.assertEqual(context["monitor"].file.name, "lobby.jsonl")

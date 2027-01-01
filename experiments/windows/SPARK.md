@@ -16,6 +16,12 @@ Il menu usa quattro posti logici pubblici anche con la spunta «Solo invito onli
 
 La prova ha conservato una sola chiamata a `RefreshDLC(True, False)` in MenuMap e l’attesa di almeno sei secondi dopo l’enumerazione. A The Dust le letture erano 36 contenuti installati, 0 rifiutati, 21 pacchetti e 21 gruppi di compatibilità con nome. `HasCompatibilityData()` era vero e `NeedsCompatibilityPack()` falso.
 
+## Confrontare il primo passaggio di Spark
+
+La sonda del menu registra i ritorni visibili allo SDK di \`StartProcess\`, \`PerformStep\`, \`CheckForTMS\`, \`HttpInit\`, \`CompleteInitialization\` e \`TriggerSparkInitializedDelegates\`. Si installa prima del primo campione del menu, senza invocare questi metodi. Per ogni metodo conserva la prima osservazione e i cambiamenti del codice di ritorno. Il codice 0 è distinto da un valore sconosciuto. Queste letture aggiuntive sono state verificate su dati sintetici. Il confronto grafico iniziale è precedente alla loro introduzione.
+
+Nel prossimo confronto controllare gli hook installati nella riga \`api\` con ruolo \`spark_steps\`, poi la sequenza \`events\` del riepilogo. Confrontare il primo ritorno di \`StartProcess\` con \`CurrentStep\`, \`IsInitializing\`, \`IsInitialized\` e \`IsTmsComplete\` in \`menu_periods\`. La lettura dello stato può perdere fasi brevi tra due campioni. Un evento assente non equivale a un ritorno negativo.
+
 ## Uso in laboratorio
 
 Le prove richiedono la [preparazione del profilo vuoto su Windows](README.md) e una copia di laboratorio già verificata. I percorsi di esempio dei file di input, l’utente di test e la topologia di rete sono vincoli della VM usata per lo sviluppo. I due MAC assegnati e le reti private in `run_private.py` sono parametri del laboratorio. Il programma si ferma in un ambiente diverso. Lo script non configura Hyper-V, le regole del firewall o il NAT. L’operatore controlla separatamente che non esistano inoltri pubblici.

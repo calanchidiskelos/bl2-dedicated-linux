@@ -12,14 +12,17 @@ _FLAGS = ("bIsLanMatch", "bIsDedicated", "bShouldAdvertise", "bUsesPresence", "b
           "bUsesStats", "bUsesArbitration", "bWasFromInvite", "bAntiCheatProtected")
 _SLOTS = ("NumPublicConnections", "NumPrivateConnections",
           "NumOpenPublicConnections", "NumOpenPrivateConnections")
-_SPARK = ("instance", "init", "WithSpark", "WithShift", "IsSparkEnabled", "IsShiftEnabled")
+_SPARK = ("instance", "init", "WithSpark", "WithShift", "IsSparkEnabled", "IsShiftEnabled",
+          "IsInitializing", "IsInitialized", "IsDisabled", "IsTmsComplete", "Waiting", "spark_login")
+_STEPS = ("StartProcess", "PerformStep", "CheckForTMS", "HttpInit",
+          "CompleteInitialization", "TriggerSparkInitializedDelegates")
 _MATCH = ("SMT_Invalid", "SMT_Lobby", "SMT_GameServer", "SMT_Internet", "SMT_LAN",
           "SMT_Server", "SMT_LobbyGame", "SMT_LobbyServer")
 _METHODS = ("CreateOnlineGame", "StartOnlineGame", "UpdateOnlineGame", "DestroyOnlineGame",
             "OnCreateOnlineGameComplete", "OnStartOnlineGameComplete", "OnDestroyOnlineGameComplete",
             "HostOnlineGame", "CreateLobby", "OnUpdateOnlineGameComplete", "EndOnlineGame",
             "OnSparkInitialized", "SetNetworkMode", "SetNetworkOptions", "SetOnlineStatus",
-            "StartSparkInitialization")
+            "StartSparkInitialization") + _STEPS
 
 
 def _number(value, maximum):
@@ -49,6 +52,10 @@ def _snapshot(row):
                 match=row.get("match") if row.get("match") in _MATCH else None,
                 spark=_switches(row.get("spark"), _SPARK))
     result.update(_switches(row, ("linked", "named", "server_key", "signed_in")))
+    if isinstance(row.get("spark"), dict):
+        step = _number(row["spark"].get("CurrentStep"), 255)
+        if step is not None:
+            result["spark"]["CurrentStep"] = step
     for key in ("create_listeners", "start_listeners"):
         count = _number(row.get(key), 255)
         if count is not None:
@@ -91,7 +98,9 @@ def compare(rows):
                 # Stack frames may include both a wrapper and the named
                 # Game request. Never count them as separate lobby launches.
                 named = row.get("key") in ("Game", "GameSession")
-                if named or method in ("StartSparkInitialization", "OnSparkInitialized"):
+                if method in _STEPS:
+                    events.append(dict(t=round(t, 4), method=method, code=_number(row.get("code"), 255)))
+                elif named or method in ("StartSparkInitialization", "OnSparkInitialized"):
                     ok = row.get("ok")
                     events.append(dict(t=round(t, 4), method=method, named=named,
                                        ok=ok if type(ok) is bool else None))
