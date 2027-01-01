@@ -1,5 +1,7 @@
 # Borderlands 2 su Windows · Server nativo a The Dust
 
+**Prove online** — La [diagnostica Spark e SHiFT](SPARK.md) documenta il confronto con una lobby a inviti. Il dedicato arriva a The Dust senza giocatore locale. L’ingresso da GeForce NOW e la visibilità dei proiettili in quella sessione restano da verificare.
+
 Questa guida riguarda il ramo [`windows-native`](https://github.com/calanchidiskelos/bl2-dedicated-linux/tree/windows-native). Per Ubuntu con Steam e Proton consultare il [laboratorio Linux su `main`](https://github.com/calanchidiskelos/bl2-dedicated-linux/blob/main/docs/LABORATORIO.md).
 
 **Due ingressi riusciti con un ospite.** Il profilo `empty` ha avviato The Dust (`Interlude_P`) senza personaggi locali, con un posto libero e selezione 2/2. Un secondo client Steam ha trovato la partita in LAN ed è entrato con Gaige di livello 50. Dopo il riavvio del dedicato abbiamo ripetuto l’ingresso con la stessa copia del personaggio. In entrambi i casi il server ha registrato `PreLogin` e `PostLogin`, poi è tornato a 0/1 giocatori dopo `Logout`.

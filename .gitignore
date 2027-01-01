@@ -149,3 +149,21 @@
 !/experiments/windows/check_dlc.py
 !/experiments/windows/test_check_dlc.py
 !/experiments/windows/portable_tests.py
+
+# Private lobby and Spark diagnostics. Keep runtime state outside Git.
+!/experiments/windows/lobby_client.py
+!/experiments/windows/lobby_compare.py
+!/experiments/windows/lobby_probe.py
+!/experiments/windows/private_invite.py
+!/experiments/windows/private_profile.py
+!/experiments/windows/private_session.py
+!/experiments/windows/run_private.py
+!/experiments/windows/spark_path.py
+!/experiments/windows/test_lobby_compare.py
+!/experiments/windows/test_lobby_probe.py
+!/experiments/windows/test_online_index.py
+!/experiments/windows/test_private_invite.py
+!/experiments/windows/test_private_profile.py
+!/experiments/windows/test_private_session.py
+!/experiments/windows/test_spark_path.py
+!/experiments/windows/SPARK.md
