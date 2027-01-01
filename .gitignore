@@ -130,3 +130,22 @@
 !/experiments/round50/guest/test_lan_client.py
 !/experiments/round50/prepare.py
 !/experiments/round50/round50.patch
+
+# Local Windows port. Never add generated game files, SDK binaries or logs.
+!/experiments/windows/
+!/experiments/windows/README.md
+!/experiments/windows/export_server.py
+!/experiments/windows/test_export_server.py
+!/experiments/windows/lab_windows.py
+!/experiments/windows/compose.py
+!/experiments/windows/test_lab_windows.py
+!/experiments/windows/check_empty.py
+!/experiments/windows/test_check_empty.py
+!/experiments/windows/run_empty.py
+!/experiments/windows/test_run_empty.py
+!/experiments/windows/test_serve.py
+!/experiments/windows/check_guest.py
+!/experiments/windows/test_check_guest.py
+!/experiments/windows/check_dlc.py
+!/experiments/windows/test_check_dlc.py
+!/experiments/windows/portable_tests.py
