@@ -328,6 +328,9 @@ class PrivateSession(LanSession):
         if not self.create and "sp_tms_info" in globals() and not getattr(self, "menu_seen", False):
             self.menu_seen = True
             if os.environ.get("BL2_SERVICE_INSPECT") == "1":
+                if os.environ.get("BL2_SURFACE_MODE"):
+                    self.log(action="surface_scan", mode=os.environ["BL2_SURFACE_MODE"], stage="before_travel",
+                             inventory=maybe(lambda: sp_surface_scan(self.sdk, world, engine)))
                 self.log(action="sp_services", stage="before_travel",
                          inventory=maybe(lambda: sp_service_routes(self.sdk, world, engine)))
             self.log(action="sp_press_info", stage="before_travel", details=maybe(lambda: sp_tms_info(self.sdk)),
@@ -395,6 +398,9 @@ class PrivateSession(LanSession):
         self.samples += 1
         if self.samples == 1 and "spark_path" in globals():
             if not self.create and os.environ.get("BL2_SERVICE_INSPECT") == "1":
+                if os.environ.get("BL2_SURFACE_MODE"):
+                    self.log(action="surface_scan", mode=os.environ["BL2_SURFACE_MODE"], stage="arrival",
+                             inventory=maybe(lambda: sp_surface_scan(self.sdk, world, engine)))
                 self.log(action="sp_services", stage="arrival",
                          inventory=maybe(lambda: sp_service_routes(self.sdk, world, engine)))
             self.log(action="spark_path", declarations=maybe(lambda: spark_path(self.sdk, engine)))

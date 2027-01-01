@@ -952,6 +952,115 @@ class SparkTrialTests(unittest.TestCase):
     def tick(self, approved=True, free=True):
         self.trial.tick(self.world, self.engine, approved=approved, free=free)
 
+    def test_surface_switches_stay_on_offline_dedicated_only(self):
+        args = ["server", "Caverns_P", "-unattended"]
+        for mode, extra in (("baseline", []), ("offscreen", ["-RenderOffScreen"]), ("nullrhi", ["-NullRHI"])):
+            self.assertEqual(runner.surface_args(args, mode), args + extra)
+        for bad in (["client", "-unattended"], ["server"], args + ["-NULLRHI"]):
+            with self.assertRaises(ValueError):
+                runner.surface_args(bad, "offscreen")
+        with patch.object(runner, "snapshot") as online, patch.object(runner.base, "snapshot") as offline:
+            for args in (dict(surface_mode="offscreen", spark_only=True),
+                         dict(surface_mode="other", inspect_offline=True),
+                         dict(surface_mode="nullrhi", inspect_offline=True, local_user=True),
+                         dict(trace_decision=True, inspect_offline=True),
+                         dict(trace_decision=True, spark_only=True, local_user=True),
+                         dict(trace_decision=True, spark_only=True, server_login=True)):
+                with self.assertRaises(ValueError):
+                    runner.launch(None, False, preflight=True, **args)
+            online.assert_not_called()
+            offline.assert_not_called()
+
+    def setup_decision(self):
+        self.enterContext(patch.dict(os.environ, {"BL2_TRACE_DECISION": "1", "BL2_SPARK_PROBE": "1"}, clear=True))
+        self.engine.Client = self.engine.GameViewport = None
+        self.world.GRI = Record(PRIArray=[])
+        self.world.Game.OnlineSub = Record(Sessions=[])
+        self.world.Game.MaxPlayers = self.trial.capacity = 4
+        self.world._path_name = lambda: "Caverns_P.TheWorld"
+        self.trial.sdk.find_all = Mock(return_value=[])
+        self.decision = Mock(ready=True)
+        self.enterContext(patch.object(sp, "SparkDecision", return_value=self.decision, create=True))
+
+    def test_no_view_decision_closes_at_return_without_retry(self):
+        self.setup_decision()
+        self.tick(approved=False)
+        self.request.assert_not_called()
+        self.tick()
+        self.tick()
+        self.request.assert_called_once_with(0, None, None, None)
+        self.decision.close.assert_called_once()
+        self.assertEqual([r["stage"] for r in self.rows if r["action"] == "sp_no_view"], ["before", "after"])
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+    def test_no_view_decision_closes_on_exception(self):
+        self.setup_decision()
+        self.request.side_effect = ValueError(SECRET)
+        self.tick()
+        self.tick()
+        self.decision.close.assert_called_once()
+        self.request.assert_called_once()
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+    def test_incomplete_optional_trace_does_not_replace_login_or_authorize_retry(self):
+        self.setup_decision()
+        self.decision.ready = False
+        self.tick(approved=False)
+        self.tick(free=False)
+        self.request.assert_not_called()
+        self.tick()
+        self.tick()
+        self.request.assert_called_once_with(0, None, None, None)
+        self.decision.close.assert_called_once()
+        self.assertIn("sp_decision_unavailable", [r["action"] for r in self.rows])
+
+    def test_trace_does_not_replace_mandatory_callback(self):
+        self.setup_decision()
+        self.hooks.has_hook.return_value = False
+        self.tick()
+        self.request.assert_not_called()
+        self.assertEqual(self.trial.phase, "unverified_api")
+
+    def test_decision_observes_only_the_synchronous_timeline_window(self):
+        self.setup_decision()
+        observed = []
+        def listen(sdk, emit, get_spark):
+            observed.append(emit)
+            emit(installed=[])
+        def during_call(*args):
+            observed[0](method="StartProcess", phase="pre")
+            observed[0](method="StartProcess", phase="post", boolean=False)
+        self.request.side_effect = during_call
+        with patch.object(sp, "sp_timeline", side_effect=listen):
+            self.tick()
+        observed[0](method="StartProcess", phase="pre")
+        self.assertEqual([call.args for call in self.decision.observe.call_args_list],
+                         [("StartProcess", "pre", None), ("StartProcess", "post", False)])
+        self.decision.close.assert_called_once()
+        self.assertIsNone(self.trial.decision)
+
+    def test_no_view_decision_detaches_on_log_error(self):
+        self.setup_decision()
+        def partial_log(**row):
+            if row["action"] == "sp_setup":
+                raise OSError(SECRET)
+            self.rows.append(row)
+        self.trial.log = partial_log
+        self.tick()
+        self.decision.close.assert_called_once()
+        self.request.assert_not_called()
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+    def test_no_view_decision_rejects_viewport_or_controller(self):
+        self.setup_decision()
+        for field in ("GameViewport", "Client"):
+            with patch.object(self.engine, field, object()):
+                self.assertFalse(self.trial.decision_context(self.world, self.engine))
+        self.trial.sdk.find_all.side_effect = lambda cls, exact: [Record()] if cls == "Engine.PlayerController" else []
+        self.tick()
+        self.request.assert_not_called()
+        self.assertEqual(self.trial.phase, "viewport_or_context_changed")
+
     def setup_files(self):
         self.enterContext(patch.dict(os.environ, {"BL2_SPARK_PROBE": "1", "BL2_SPARK_FILES": "1"}, clear=True))
         def method(kind, name, args=()):

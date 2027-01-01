@@ -373,6 +373,94 @@ viewport o scelta automatica sono escluse dal percorso online. Il profilo
 non usa credenziali sulla riga di comando, non
 carica un personaggio e non modifica il normale avvio LAN.
 
+## Avvio senza finestra e prova SHiFT senza viewport
+
+### Ricerca di una superficie nativa
+
+Il 2 gennaio 2027, tre avvii del dedicato Windows in una VM isolata
+hanno raggiunto Caustic Caverns con zero giocatori e quattro posti.
+Ogni avvio è stato osservato dopo la verifica dei DLC in MenuMap e poi
+a destinazione. Nessuna chiamata a `CreatePlayer`, nessuna assegnazione a
+`GameViewport`, nessuna modifica alla modalità di rete del gioco.
+
+| Opzione di laboratorio | Parametro aggiunto | Engine.Client | GameViewportClient | LocalPlayer |
+|---|---|---:|---:|---:|
+| `--surface-mode baseline` | nessuno | 0 | 0 | 0 |
+| `--surface-mode offscreen` | `-RenderOffScreen` | 0 | 0 | 0 |
+| `--surface-mode nullrhi` | `-NullRHI` | 0 | 0 | 0 |
+
+I numeri contano le istanze effettive, escluse quelle predefinite, in entrambe
+le mappe. Anche i riferimenti `Engine.Client` e `Engine.GameViewport`
+erano vuoti. Le opzioni sono esperimenti ispirati alla
+[guida di Unreal Engine 5](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-command-line-arguments-reference?lang=en-US).
+La [guida UDK di UE3](https://docs.unrealengine.com/udk/Three/CommandLineArguments.html)
+non le elenca. Il risultato è compatibile anche con un gioco che le ignora.
+Nessuno dei due parametri è stato aggiunto al normale comando di avvio.
+
+La sonda ha esaminato 3.428 classi e 20.120 funzioni per lettura.
+Le sei letture hanno restituito gli stessi 43 risultati, senza errori o
+troncamenti. Sono 8 classi, 19 corrispondenze per nome e 16 uscite o valori
+di ritorno per tipo. Una funzione può comparire in più categorie.
+Tra i risultati figurano `TextureRenderTarget2D.Create` e funzioni per
+recuperare un viewport. Creare una texture non dimostra che il motore
+abbia associato una superficie nativa alla finestra di gioco.
+Non è emerso un metodo esplicito per creare un viewport senza finestra.
+L’inventario è limitato alle dichiarazioni caricate e ai pacchetti
+selezionati. Non legge puntatori e non copre il codice nativo non esposto.
+
+Per ripetere il confronto, aggiungere una sola opzione della tabella a
+`run_private.py --inspect-offline --caverns-preflight` con una nuova
+`--control-dir` per avvio. Il registro contiene due eventi `surface_scan`.
+Il profilo vieta l’abbinamento a una prova con utente locale o rete online.
+
+### Richiesta SHiFT senza viewport
+
+Con Steam online nella VM, Cloud del gioco disattivato e nessun inoltro
+pubblico, il profilo `--spark-only --caverns-preflight --trace-decision`
+permette una sola richiesta ordinaria `StartSparkInitialization` sullo
+slot primario. Prima e durante la prova verifica il contesto dedicato con
+quattro posti liberi, senza viewport, client video, giocatore locale,
+controller, identità replicate o sessione. L’avvio privato o pubblico
+di una partita è escluso da questo profilo.
+
+La sonda temporanea ascolta le funzioni esposte dal gioco all’interno
+di `InitWithController` e `StartProcess` sullo stesso thread. Registra
+l’ordine dei controlli, esiti booleani, presenza degli oggetti e stato
+normalizzato del login. Non registra gli argomenti delle chiamate.
+I controlli aggiuntivi sull’account sono fatti fuori da questa finestra,
+con eventi separati `sp_no_view`. La sonda si sgancia al ritorno della
+chiamata, anche in caso di eccezione. I risultati restano limitati
+alle chiamate osservabili tramite il sistema di eventi del gioco.
+
+In due avvii distinti, ogni processo ha eseguito una sola richiesta.
+Il primo ha registrato il flusso ordinario. La sonda aggiuntiva non era
+disponibile. Nel secondo avvio, la versione corretta ha riutilizzato i
+confini della chiamata già osservati da `sp_timeline` e ha installato e
+rimosso 16 osservatori aggiuntivi. La sonda non ha segnalato errori, troncamenti, interruzioni o chiamate
+rimaste aperte.
+I tentativi preliminari fermati dal controllo del profilo o dalla sonda
+prima di `sp_request` sono esclusi da questi due avvii.
+
+| Evidenza del secondo avvio | Esito |
+|---|---|
+| Login della piattaforma | `LS_LoggedIn` |
+| Chiamate osservate | `InitWithController` termina. `StartProcess` restituisce `false` circa 2 ms dopo il suo ingresso |
+| Verifiche interne | Nessuna delle 16 funzioni monitorate ha emesso un evento durante le due chiamate |
+| Stato osservato | Passo 0, `IsInitializing=True`, `IsInitialized=False`, `IsDisabled=False`, `Waiting=False` |
+| Account | `IsGearboxAccountSignedIn(0)` e `IsGearboxAccountAuthenticated(0)` falsi prima, dopo e alla scadenza |
+| TMS | `IsTmsComplete=False` |
+| Tempo massimo | 120 secondi, nessuna notifica finale di inizializzazione |
+
+Nei due avvii la piattaforma risultava connessa in 38 letture su 38 e in
+36 su 36. Il servizio non ha superato la verifica di disponibilità in
+nessuna delle 74 letture. I tempi provengono dalla traccia sincrona del secondo avvio. Il registro
+`sp_decision_summary` distingue il numero di osservatori installati da
+quello degli eventi catturati. Il valore zero non esclude controlli nativi
+interni né verifiche asincrone. Il risultato non identifica una causa
+specifica del ritorno falso e non dimostra un rifiuto delle credenziali
+da parte di SHiFT. Non si sono generate sessioni o inviti. Nessun posto
+è stato assegnato all’host.
+
 ## Verifica senza gioco
 
 Dalla radice del ramo Windows, con Python 3.12 e Git disponibili, eseguire i test sintetici e quelli portabili.

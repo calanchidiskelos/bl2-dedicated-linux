@@ -214,10 +214,28 @@ def isolated_check(s, steam, game_pid, pins, config_hash):
         raise ValueError("environment")
 
 
+SURFACE_MODES = {"baseline": (), "offscreen": ("-RenderOffScreen",), "nullrhi": ("-NullRHI",)}
+
+
+def surface_args(args, mode):
+    # Behaviour of the two experimental switches in this build is unknown.
+    if (mode not in SURFACE_MODES or args[0] != "server" or args.count("-unattended") != 1
+            or any(arg.lower() in ("-renderoffscreen", "-nullrhi") for arg in args)):
+        raise ValueError("environment")
+    return [*args, *SURFACE_MODES[mode]]
+
+
 def launch(control, create, *, inspect_offline=False, spark_only=False, spark_private=False, spark_menu=False,
            attended=False, title_read=False, startup_files=False, controller_files=False, menu_listener=False,
            preflight=False, server_login=False, local_user=False, local_menu=False, retain_local=False,
-           pair_local=False, bind_view=False, initial_local=False, view_only=False):
+           pair_local=False, bind_view=False, initial_local=False, view_only=False, surface_mode=None,
+           trace_decision=False):
+    if trace_decision and (not spark_only or not preflight or local_user or server_login or create
+                           or inspect_offline or surface_mode is not None):
+        raise ValueError("environment")
+    if surface_mode is not None and (surface_mode not in SURFACE_MODES or not inspect_offline or not preflight
+                                     or local_user or create or server_login or attended):
+        raise ValueError("environment")
     if view_only and (not bind_view or not inspect_offline or pair_local):
         raise ValueError("environment")
     if initial_local and (not inspect_offline or not local_user or local_menu or retain_local or view_only):
@@ -277,6 +295,8 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
         fixed, fixed_plan = lab.build(GAME, Path(r"D:\BL2\Input\Save0003.sav"),
                                       Path(r"D:\BL2\Input\willow2-sdk.zip"), "caverns4")
         overlay, args = private_profile.prepare(fixed, fixed_plan, preflight=True)
+        if surface_mode is not None:
+            args = surface_args(args, surface_mode)
     else:
         overlay, args = private_profile.prepare(game_files, plan, create=create)
     if attended:
@@ -310,6 +330,8 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("BL2_", "PYTHON"))}
         if inspect_offline and preflight:
             env["BL2_SERVICE_INSPECT"] = "1"
+            if surface_mode is not None:
+                env["BL2_SURFACE_MODE"] = surface_mode
         if local_user:
             env["BL2_LOCAL_USER"] = "1"
             if initial_local:
@@ -328,6 +350,8 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
             env["BL2_SERVER_LOGIN"] = "1"
         if spark_only:
             env["BL2_SPARK_PROBE"] = "1"
+            if trace_decision:
+                env["BL2_TRACE_DECISION"] = "1"
             if title_read:
                 env["BL2_SPARK_TITLE"] = "1"
         elif spark_private:
@@ -348,7 +372,8 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
         child = subprocess.Popen([str(exe), *args], cwd=exe.parent, env=env)
         control.pid = child.pid
         control.write("starting")
-        deadline = time.monotonic() + (300 if local_user else 120 if controller_files else 900)
+        deadline = time.monotonic() + (300 if local_user or surface_mode or trace_decision
+                                       else 120 if controller_files else 900)
         previous = None
         while child.poll() is None and time.monotonic() < deadline:
             if control.stopping():
@@ -366,6 +391,8 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
                 if local_menu and samples:
                     raise ValueError("unexpected travel")
                 if local_user and any(v.get("action") == "local_finish" for v in records):
+                    return "stopped"
+                if trace_decision and any(v.get("action") == "sp_finish" for v in records):
                     return "stopped"
                 if server_login and any(v.get("action") == "server_finish" and v.get("passed") is False
                                         for v in records):
@@ -390,6 +417,11 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
                                    eligible=fresh and latest["eligible"] is True,
                                    session=live, dlc=dlc)
                     phase = "observing"
+                    if (surface_mode and fresh and dlc and latest["eligible"] is True
+                            and len(samples) >= 3 and not live
+                            and any(v.get("action") == "surface_scan" and v.get("stage") == "arrival"
+                                    for v in records)):
+                        return "stopped"
                     if all(summary.values()):
                         phase = "private_session"
                     elif fresh:
@@ -420,6 +452,10 @@ if __name__ == "__main__":
     parser.add_argument("--caverns-preflight", action="store_true",
                         help="Four-slot world. Use --spark-only or --inspect-offline. Never advertises.")
     parser.add_argument("--inspect-offline", action="store_true")
+    parser.add_argument("--trace-decision", action="store_true",
+                        help="Observe a single native Spark request without a viewport in four-slot preflight.")
+    parser.add_argument("--surface-mode", choices=tuple(SURFACE_MODES),
+                        help="Offline four-slot trial. Compare native startup without creating a local player.")
     parser.add_argument("--local-user", action="store_true",
                         help="Caverns test only. One local user without an actor, no online session creation.")
     parser.add_argument("--local-menu", action="store_true",
@@ -453,7 +489,8 @@ if __name__ == "__main__":
                        controller_files=cli.controller_files, menu_listener=cli.menu_listener,
                        preflight=cli.caverns_preflight, server_login=cli.server_login, local_user=cli.local_user,
                        local_menu=cli.local_menu, retain_local=cli.retain_local, pair_local=cli.pair_local,
-                       bind_view=cli.bind_view, initial_local=cli.initial_local, view_only=cli.view_only)
+                       bind_view=cli.bind_view, initial_local=cli.initial_local, view_only=cli.view_only,
+                       surface_mode=cli.surface_mode, trace_decision=cli.trace_decision)
         control.write(phase)
     except Exception as exc:
         # Never copy untrusted exception messages or paths into telemetry.

@@ -114,6 +114,9 @@ def prepare(files, plan, *, create=False, preflight=False):
             or text.count("before=True, compatibility=True") != 1 or text.count("PLAY_PROBE = None") != 1):
         raise ValueError("Unknown empty profile template")
     private = Path(__file__).with_name("spark_path.py").read_text(encoding="utf-8") + "\n"
+    if preflight:
+        for module in ("surface_scan.py", "spark_decision.py"):
+            private += Path(__file__).with_name(module).read_text(encoding="utf-8") + "\n"
     private += Path(__file__).with_name("private_session.py").read_text(encoding="utf-8")
     private += "\n" + Path(__file__).with_name("private_invite.py").read_text(encoding="utf-8")
     binding = ("LAN = PrivateSession(unrealsdk, TRAVEL_TARGET, DEST.with_name('private_session.jsonl'), "

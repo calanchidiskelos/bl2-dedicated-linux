@@ -161,6 +161,8 @@
 !/experiments/windows/private_session.py
 !/experiments/windows/run_private.py
 !/experiments/windows/spark_path.py
+!/experiments/windows/spark_decision.py
+!/experiments/windows/surface_scan.py
 !/experiments/windows/test_lobby_compare.py
 !/experiments/windows/test_lobby_client.py
 !/experiments/windows/test_lobby_probe.py
@@ -169,4 +171,6 @@
 !/experiments/windows/test_private_profile.py
 !/experiments/windows/test_private_session.py
 !/experiments/windows/test_spark_path.py
+!/experiments/windows/test_spark_decision.py
+!/experiments/windows/test_surface_scan.py
 !/experiments/windows/SPARK.md

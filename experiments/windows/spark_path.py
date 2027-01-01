@@ -1484,6 +1484,7 @@ class SparkTrial:
         self.details = None
         self.health = None
         self.completed_reads = 0
+        self.decision = None
         self.events = {}
         self.event_rows = 0
         self.title = None
@@ -1539,13 +1540,39 @@ class SparkTrial:
                      "PerformStep", "StartProcess"):
             name = "GearboxFramework.SparkInitializationProcess:" + step
             sp_read(lambda: hooks.add_hook(name, hooks.Type.POST, "bl2_spark_" + step, watch(step)))
-        sp_timeline(self.sdk, lambda **details: self.log(action="sp_timing", **details), lambda: spark)
+        def timeline(**details):
+            if self.decision is not None and "method" in details:
+                sp_read(lambda: self.decision.observe(details["method"], details["phase"], details.get("boolean")))
+            self.log(action="sp_timing", **details)
+        sp_timeline(self.sdk, timeline, lambda: spark)
         return hooks.has_hook(path, hooks.Type.POST, "bl2_spark_observer") is True
+
+    def decision_context(self, world, engine):
+        if (self.capacity != 4 or self.local_trial is not None or _sp_os.environ.get("BL2_SPARK_PROBE") != "1"
+                or _sp_os.environ.get("BL2_SERVICE_INSPECT") or _sp_os.environ.get("BL2_LOCAL_USER")
+                or str(world._path_name()).split(".")[0].lower() != "caverns_p" or int(world.NetMode) != 1
+                or world.Game.MaxPlayers != 4 or world.Game.NumPlayers or len(world.GRI.PRIArray)
+                or len(world.Game.OnlineSub.Sessions) or len(engine.GamePlayers)
+                or engine.GameViewport is not None or engine.Client is not None):
+            return False
+        info = _sp_local_context(self.sdk, engine)
+        return info["players"] == info["viewports"] == info["controllers"] == 0
+
+    def decision_sample(self, engine, stage):
+        spark = engine.SparkInterface
+        self.log(action="sp_no_view", stage=stage, client=engine.Client is not None,
+                 viewport=engine.GameViewport is not None, local=len(engine.GamePlayers),
+                 signed=ServerLogin.account(spark, "IsGearboxAccountSignedIn"),
+                 authenticated=ServerLogin.account(spark, "IsGearboxAccountAuthenticated"),
+                 tms=sp_read(lambda: spark.IsTmsComplete() is True))
 
     def tick(self, world, engine, *, approved, free):
         if self.phase not in ("waiting", "pending"):
             return
         local = self.local_trial
+        tracing = _sp_os.environ.get("BL2_TRACE_DECISION") == "1"
+        if tracing and sp_read(lambda: self.decision_context(world, engine)) is not True:
+            return self.finish("viewport_or_context_changed")
         if not (approved is True and free is True and int(world.NetMode) == 1
                 and len(engine.GamePlayers) == int(local is not None) and int(world.Game.NumPlayers) == 0
                 and (local is None or (self.capacity == 4 and local.spark_test is self and not local.done
@@ -1610,10 +1637,14 @@ class SparkTrial:
                 self.log(action="sp_health", health=health)
             self.completed_reads = self.completed_reads + 1 if self.streak and sp_complete(health) else 0
             if _sp_clock.monotonic() - self.since > 120:
+                if tracing:
+                    self.decision_sample(engine, "timeout")
                 self.finish("timeout")
             elif self.outcome and not self.outcome.lower().endswith("_success"):
                 self.finish("callback_observed")
             elif self.completed_reads >= 2:
+                if tracing:
+                    self.decision_sample(engine, "initialized")
                 self.finish("initialized")
             return
         if shift is not True or initialized is not False or enabled is not False:
@@ -1623,16 +1654,33 @@ class SparkTrial:
         if sp_read(lambda: sp_matches(fn)) is not True or sp_read(lambda: self.listen(spark)) is not True:
             self.finish("unverified_api")
             return
+        decision = None
+        if tracing:
+            self.decision_sample(engine, "before")
+            decision = SparkDecision(self.sdk, self.log)
+            if not decision.ready:
+                decision.close()
+                # Optional observation only. The mandatory login, vacancy,
+                # no-viewport, API and callback checks remain in force.
+                decision = None
+                self.log(action="sp_decision_unavailable")
+            self.decision = decision
         self.phase, self.since, self.sent = "pending", _sp_clock.monotonic(), True
-        self.log(action="sp_setup", patchers=sp_read(lambda: sum(1 for obj in self.sdk.find_all("Engine.IniLocPatcher")
-                                                                  if not str(obj.Name).startswith("Default__"))))
-        self.log(action="sp_request", primary=True, local=len(engine.GamePlayers), subscribers=0)
         try:
+            self.log(action="sp_setup", patchers=sp_read(lambda: sum(
+                1 for obj in self.sdk.find_all("Engine.IniLocPatcher") if not str(obj.Name).startswith("Default__"))))
+            self.log(action="sp_request", primary=True, local=len(engine.GamePlayers), subscribers=0)
             # Slot zero has a native online login. The UI delegate parameters
             # are unbound. Do not remove any existing native service listeners.
             fn(0, None, None, None)
         except Exception as exc:
             self.finish("arguments_rejected" if isinstance(exc, (ValueError, TypeError)) else "sdk_error")
             return
+        finally:
+            self.decision = None
+            if decision is not None:
+                decision.close()
+        if tracing:
+            self.decision_sample(engine, "after")
         self.log(action="sp_return")
         self.log(action="sp_structure", **(sp_read(lambda: sp_structure(self.sdk, spark)) or {}))
