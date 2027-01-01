@@ -24,6 +24,52 @@ def inventory():
 
 
 class Reuse(unittest.TestCase):
+    def test_unsupported_capacities_never_read_steam_state(self):
+        with patch.object(run, "snapshot") as take:
+            for fixed, capacity in ((False, 4), (True, 2), (True, True), (True, 4.0), ("caverns", 4)):
+                with self.assertRaises(ValueError):
+                    run.launch(None, None, None, fixed=fixed, capacity=capacity)
+            take.assert_not_called()
+
+    def test_four_slot_restore_and_invalid_configuration(self):
+        ini = run.lab.CONFIG
+        main = Path("sdk_mods/__main__.py")
+        previous = {main: b"old", ini: b"LocalOptions=" + run.lab.compose.OPTIONS.encode()}
+        configured = {main: b"new", ini: previous[ini].replace(b"MaxPlayers=1", b"MaxPlayers=4")}
+        control = Mock(path=self.root)
+        for path, data in previous.items():
+            (self.root / path).parent.mkdir(parents=True)
+            (self.root / path).write_bytes(data)
+        with run.temporary_sensor(self.root, control, previous, configured):
+            for path, data in configured.items():
+                self.assertEqual((self.root / path).read_bytes(), data)
+        configured[ini] += b"\nOther=True"
+        with self.assertRaises(ValueError), run.temporary_sensor(self.root, control, previous, configured):
+            self.fail("unexpected configuration")
+        for path, data in previous.items():
+            self.assertEqual((self.root / path).read_bytes(), data)
+
+    def test_caverns_restores_only_verified_private_sensor(self):
+        relative = Path("sdk_mods/__main__.py")
+        path = self.root / relative
+        path.parent.mkdir()
+        path.write_bytes(b"previous")
+        old = {relative: b"previous"}
+        new = {relative: b"caverns"}
+        control = Mock(path=self.root)
+        with self.assertRaisesRegex(RuntimeError, "test crash"):
+            with run.temporary_sensor(self.root, control, old, new):
+                self.assertEqual(path.read_bytes(), new[relative])
+                raise RuntimeError("test crash")
+        self.assertEqual(path.read_bytes(), old[relative])
+        for invalid in [old, {**new, Path("not-allowed"): b"other"}]:
+            with self.assertRaises(ValueError), run.temporary_sensor(self.root, control, old, invalid):
+                self.fail("unexpected overlay")
+        with self.assertRaises(ValueError), run.temporary_sensor(self.root, control, old, new):
+            path.write_bytes(b"changed")
+        self.assertEqual(path.read_bytes(), b"changed")
+        self.assertEqual((self.root / "original.py").read_bytes(), old[relative])
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)

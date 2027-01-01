@@ -91,8 +91,8 @@ class StartupTraceTests(unittest.TestCase):
     complete = "WillowGame.WillowGFxMoviePressStart:PatcherDownloadProcessComplete"
     notify = "GearboxFramework.SparkInterfaceImpl:SetTmsComplete"
 
-    def install(self, failed=None):
-        self.rows, self.callbacks = [], {}
+    def install(self, failed=None, spark=None):
+        self.rows, self.callbacks, self.removed = [], {}, []
 
         def add(path, phase, tag, callback):
             if (path, phase) == failed:
@@ -100,9 +100,14 @@ class StartupTraceTests(unittest.TestCase):
             self.callbacks[path, phase] = callback
             return True
 
-        hooks = Record(Type=Record(PRE=0, POST_UNCONDITIONAL=2), add_hook=add,
+        def remove(path, phase, tag):
+            self.removed.append(self.callbacks.pop((path, phase)))
+            return True
+
+        hooks = Record(Type=Record(PRE=0, POST=1, POST_UNCONDITIONAL=2), add_hook=add, remove_hook=remove,
                        has_hook=lambda path, phase, tag: (path, phase) in self.callbacks)
-        sp.sp_press_trace(Record(hooks=hooks), lambda **v: self.rows.append(v))
+        sdk = Record(hooks=hooks, find_object=lambda *args: Record(SparkInterface=spark))
+        sp.sp_press_trace(sdk, lambda **v: self.rows.append(v))
 
     def observe(self, path, phase, result=SECRET):
         owner = "SparkInterfaceSteamworks" if path == self.notify else "WillowGFxMoviePressStart"
@@ -147,6 +152,52 @@ class StartupTraceTests(unittest.TestCase):
         self.assertTrue(self.rows[-1]["gap"])
         self.observe(self.notify, 0)
         self.assertEqual(self.rows[-1]["outer"], [])
+
+    def test_controller_checks_are_passive_scoped_and_follow_steamworks_override(self):
+        path = "WillowGame.WillowPlayerController:DownloadPatcherFiles"
+        request = "OnlineSubsystemSteamworks.SparkInterfaceSteamworks:IssueSparkRequest"
+        file_name = "GearboxFramework.SparkInterfaceImpl:GetDownloadPatcherFileName"
+        local = "Engine.Controller:IsLocalController"
+        login = "OnlineSubsystemSteamworks.OnlineSubsystemSteamworks:GetLoginStatus"
+        spark = Record(IssueSparkRequest=Mock(func=declaration(request)),
+                       GetDownloadPatcherFileName=Mock(func=declaration(file_name)),
+                       IsSparkEnabled=Mock(func=declaration(SECRET + ":IsSparkEnabled")))
+        sub = Record(PlayerInterface=Record(GetLoginStatus=Mock(func=declaration(login))))
+        pc = Record(Name=SECRET, Class=Record(Name="WillowPlayerController"),
+                    WorldInfo=Record(Game=Record(OnlineSub=sub), NetMode=1),
+                    Player=None, Pawn=None, PlayerReplicationInfo=object(),
+                    OnlineSub=sub, PlayerInterface=sub.PlayerInterface,
+                    IsLocalController=Mock(func=declaration(local)))
+        self.install(spark=spark)
+        self.assertNotIn((request, 1), self.callbacks)
+        self.assertIsNone(self.callbacks[path, 0](pc, None, None, None))
+        self.assertEqual(self.rows[-1]["context"], dict(player=False, pawn=False, pri=True, dedicated=True,
+                         subsystem=True, player_interface=True, same_subsystem=True, same_player_interface=True))
+        self.assertCountEqual(self.rows[-1]["monitored"], [local, request, file_name, login])
+        for key, value in ((local, False), (login, Record(name="LS_LoggedIn")), (file_name, SECRET),
+                           (request, Record(payload=SECRET)), (login, Record(name=SECRET))):
+            self.assertIsNone(self.callbacks[key, 1](pc, Record(data=SECRET), value, None))
+        self.assertIsNone(self.callbacks[path, 2](pc, None, SECRET, None))
+        for previous in self.removed:
+            previous(pc, None, False, None)
+        self.assertEqual(self.rows[-1]["checks"], [dict(path=local, boolean=False), dict(path=login, logged_in=True),
+                         dict(path=file_name, has_name=True), dict(path=request), dict(path=login)])
+        self.assertEqual(len(self.removed), 4)
+        self.assertNotIn((request, 1), self.callbacks)
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+        for fn in (pc.IsLocalController, spark.IssueSparkRequest, spark.GetDownloadPatcherFileName,
+                   sub.PlayerInterface.GetLoginStatus, spark.IsSparkEnabled):
+            fn.assert_not_called()
+
+    def test_controller_gap_closes_temporary_observers(self):
+        path = "WillowGame.WillowPlayerController:DownloadPatcherFiles"
+        route = "GearboxFramework.SparkInterfaceImpl:IsTmsComplete"
+        self.install(spark=Record(IsTmsComplete=Mock(func=declaration(route))))
+        self.observe(path, 0)
+        self.assertIn((route, 1), self.callbacks)
+        self.observe(self.complete, 2)
+        self.assertTrue(self.rows[-1]["gap"])
+        self.assertNotIn((route, 1), self.callbacks)
 
     def test_inventory_includes_subclasses_excludes_defaults_and_hides_values(self):
         download = declaration(self.download, [prop(SECRET, "BoolProperty")])
@@ -270,6 +321,20 @@ class ControllerFilesTests(unittest.TestCase):
         self.assertEqual(probe.poll(self.spark, self.engine), "waiting")
         self.world.GRI.PRIArray = [object()]
         self.assertEqual(probe.poll(self.spark, self.engine), "controller_context_lost")
+
+    def test_controller_response_window_starts_at_request_after_setup_delay(self):
+        with patch.object(sp._sp_clock, "monotonic", return_value=100.0) as now:
+            self.game.Spawn.side_effect = lambda cls: self.delay_spawn(now)
+            probe, _ = self.begin()
+            now.return_value = 115.3
+            self.assertEqual(probe.poll(self.spark, self.engine), "waiting")
+            now.return_value = 130.0
+            self.assertEqual(probe.poll(self.spark, self.engine), "controller_timeout")
+            self.pc.DownloadPatcherFiles.assert_called_once_with()
+
+    def delay_spawn(self, now):
+        now.return_value = 114.879
+        return self.pc
 
     def test_no_travel_for_any_controller_outcome(self):
         from experiments.windows import private_session as session

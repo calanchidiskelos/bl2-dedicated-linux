@@ -51,6 +51,27 @@ class CheckDlcTests(unittest.TestCase):
         self.write()
         return check_dlc.check_dlc(self.observer)
 
+    def test_fixed_requires_two_caverns_samples_and_unchanged_refresh(self):
+        def fixed():
+            return check_dlc.evaluate(self.dlc, self.startup, fixed=True)
+        self.assertFalse(fixed()["ready"])
+        self.dlc[-2]["level"] = self.dlc[-1]["world"] = "caverns_p"
+        self.assertFalse(fixed()["ready"])
+        self.startup[-1]["world"] = "caverns_p"
+        self.assertFalse(self.check()["ready"])
+        result = check_dlc.check_dlc(self.observer, fixed=True)
+        self.assertTrue(result["ready"] and result["caverns"])
+        self.assertNotIn("the_dust", result)
+        for row, change in ((self.dlc[-1], dict(world="interlude_p")),
+                            (self.startup[-1], dict(level="caverns_p")),
+                            (self.dlc[2], dict(compatibility=False)),
+                            (self.dlc[10], dict(t=14.1)),
+                            (self.dlc[-1], dict(RejectedContent=1)),
+                            (self.startup[-1], dict(pending=True))):
+            with self.subTest(change=change), patch.dict(row, change):
+                self.assertFalse(fixed()["ready"])
+        self.assertFalse(check_dlc.evaluate(self.dlc, self.startup, fixed=1)["ready"])
+
     def test_six_metrics_and_observed_menu_interval(self):
         result = self.check()
         self.assertTrue(result["ready"])

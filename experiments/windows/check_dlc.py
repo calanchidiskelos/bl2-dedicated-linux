@@ -1,4 +1,4 @@
-"""Verify the dedicated MenuMap DLC refresh and the final The Dust observations."""
+"""Verify the dedicated MenuMap DLC refresh and final map observations."""
 
 import argparse
 import json
@@ -113,17 +113,19 @@ def _refresh(rows):
     return signals, conflict or signals["wait_short"]
 
 
-def _metrics(dlc, startup):
+def _metrics(dlc, startup, fixed):
     # Never backfill missing final values from Loader or an earlier good sample.
     manager = next((r for r in reversed(dlc) if "world" in r), {})
     game = next((r for r in reversed(startup) if "world" in r), {})
-    dust = all(r.get("world") == "interlude_p" and r.get("level") is None
-               for r in (manager, game))
+    target = "caverns_p" if fixed else "interlude_p"
+    matched = all(r.get("world") == target and r.get("level") is None
+                  for r in (manager, game))
     dedicated = _dedicated(manager) and _dedicated(game)
     idle = (all(manager.get(key) is False for key in _IDLE) and game.get("pending") is False
             and not any(dlc[-1].get(key) for key in ("wait_manager", "wait_enumerator")))
-    signals = dict(the_dust=dust, dedicated=dedicated, idle=idle, metrics_ok=False)
-    if not dust:
+    signals = dict(dedicated=dedicated, idle=idle, metrics_ok=False)
+    signals["caverns" if fixed else "the_dust"] = matched
+    if not matched:
         return signals, False
     # Publish only known fields with validated primitive types. Missing values
     # must stay absent, especially RejectedContent and NeedsCompatibilityPack.
@@ -139,22 +141,22 @@ def _metrics(dlc, startup):
     return signals, idle and any(value != _EXPECTED[key] for key, value in values.items())
 
 
-def evaluate(dlc, startup):
+def evaluate(dlc, startup, *, fixed=False):
     """Assess launch history. A full buffer cannot prove the current state."""
-    if not _session(dlc, 250) or not _session(startup, 500):
+    if type(fixed) is not bool or not _session(dlc, 250) or not _session(startup, 500):
         return dict(snapshot_ok=False, ready=False, failed=False, insufficient_evidence=True)
     refresh, bad_refresh = _refresh(dlc)
-    metrics, bad_metrics = _metrics(dlc, startup)
+    metrics, bad_metrics = _metrics(dlc, startup, fixed)
     capped = len(dlc) == 250 or len(startup) == 500
     failed = bad_refresh or bad_metrics
     ready = (not failed and refresh["menu_request"] and refresh["refresh_ok"]
-             and refresh["travel_ready"] and refresh["wait_ok"] and metrics["the_dust"]
+             and refresh["travel_ready"] and refresh["wait_ok"]
              and metrics["dedicated"] and metrics["idle"] and metrics["metrics_ok"])
     return dict(**refresh, **metrics, snapshot_ok=True, ready=ready, failed=failed,
                 capped=capped, insufficient_evidence=not (ready or failed))
 
 
-def check_dlc(observer: Path) -> dict[str, int | bool]:
+def check_dlc(observer: Path, *, fixed=False) -> dict[str, int | bool]:
     """Read two logs from one private trial. Retry incomplete or changing snapshots."""
     # A local import also allows check_empty to import this verifier.
     from experiments.windows.check_empty import _rows, _stamp
@@ -164,7 +166,7 @@ def check_dlc(observer: Path) -> dict[str, int | bool]:
         paths = (observer / "dlc.jsonl", observer / "startup.jsonl")
         before = [_stamp(path) for path in paths]
         dlc, startup = (_rows(path) for path in paths)
-        result = evaluate(dlc, startup)
+        result = evaluate(dlc, startup, fixed=fixed)
         if before != [_stamp(path) for path in paths]:
             return incomplete
         return result
@@ -181,7 +183,9 @@ class _Parser(argparse.ArgumentParser):
 def main(argv=None):
     parser = _Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--observer", type=Path, required=True)
-    result = check_dlc(parser.parse_args(argv).observer)
+    parser.add_argument("--caverns", action="store_true")
+    args = parser.parse_args(argv)
+    result = check_dlc(args.observer, fixed=args.caverns)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["ready"] else 4 if result["failed"] else 3
 

@@ -1,4 +1,6 @@
-# Borderlands 2 su Windows · Server nativo a The Dust
+# Borderlands 2 su Windows · Caustic Caverns e The Dust
+
+**Caustic Caverns** · Il dedicato senza giocatori locali ha annunciato quattro posti liberi in LAN isolata. La prova online si è fermata prima della pubblicazione su SHiFT. Il test non conferma quattro ingressi contemporanei.
 
 **Prove online** — La [diagnostica Spark e SHiFT](SPARK.md) documenta il confronto con una lobby a inviti. Il dedicato arriva a The Dust senza giocatore locale. L’ingresso da GeForce NOW e la visibilità dei proiettili in quella sessione restano da verificare.
 
@@ -18,6 +20,55 @@ Questi tempi sono osservazioni su due avvii. Per confermare l’ingresso complet
 | `empty` | Campagna completa, passaggio da Loader, controllo della selezione e annuncio LAN | Avvio a vuoto, poi ingresso di un ospite nella sessione sorvegliata con rete di prova dedicata |
 | `round50` | Aggiunge diagnostica del trasferimento, prova di tiro, IA, dialoghi e recupero | Sola preparazione. Il viaggio a Sanctuary e il ritorno su Windows restano da collaudare |
 
+## Caustic Caverns a mappa fissa
+
+`caverns` usa un posto, `caverns4` verifica la capacità a vuoto con quattro posti.
+Il mondo di gioco è `Caverns_P`. MenuMap e Loader servono all’avvio. Il diario di
+riferimento resta invariato, comprese le 73 stazioni. Una destinazione visibile
+nel terminale può essere bloccata dal server.
+
+Prima dell’annuncio [FixedTravel](fixed_travel.py) risolve e controlla i sei
+metodi per le richieste ai terminali e il cambio di mappa, inclusi gli override
+caricati. Registra i blocchi PRE solo sul dedicato vuoto nella mappa finale.
+In caso di errore il sensore non procede con l’annuncio. Il ritorno al menu
+personale non viene intercettato. Manca una prova con un giocatore reale al
+terminale e alle uscite di zona.
+
+Per la VM isolata, dopo la preparazione del profilo `empty` descritta sotto,
+usare una cartella di controllo nuova sotto LOCALAPPDATA a ogni avvio.
+
+```powershell
+$control = Join-Path $env:LOCALAPPDATA ("BL2-Caverns-" + [guid]::NewGuid().ToString("N"))
+python -I -B -X utf8 experiments/windows/lab_windows.py @inputs --profile caverns4
+python -I -B -X utf8 experiments/windows/run_empty.py run-in-disconnected-vm @inputs --serve --reuse-trial --private-adapter --control-dir $control --caverns --capacity 4
+```
+
+Per un solo posto usare `--profile caverns` e `--capacity 1`. I comandi di avvio
+verificano e sostituiscono temporaneamente il sensore e, per quattro posti, le
+opzioni di capacità dell’INI della copia di laboratorio. Un arresto controllato
+ripristina gli originali. Il lettore DLC richiede `--caverns` per entrambi.
+
+La modalità `--spark-only --caverns-preflight` di `run_private.py` verifica il
+mondo con limite 4 e i prerequisiti SHiFT con Steam online. Esclude la creazione
+della partita, gli inviti e la pubblicazione. Le opzioni di rete dichiarano zero
+posti pubblici in questa prova. Il matchmaking ufficiale richiede ancora
+l’inizializzazione nativa di Spark.
+
+Nel collaudo con Steam online il mondo è stato convalidato, con accesso Steam
+attivo e limite 4. `StartProcess` ha restituito `false`. Spark è rimasto al
+passo 0 con TMS incompleto. Nessuno dei 38 campioni ha confermato i prerequisiti
+e il tentativo è scaduto dopo 120 secondi. [Confronto con il menu](SPARK.md).
+
+Nella prova LAN isolata i sette strati richiesti sono risultati visibili,
+il diario ha mantenuto le 287 missioni e tutti i controlli DLC sono passati.
+Il gioco ha registrato i sei blocchi, compreso `Engine.GameInfo:DoTravelTheWorld`.
+A 65,7 e 71,7 secondi la sessione era attiva con `bIsLanMatch=1`,
+`NumPublicConnections=4`, `NumOpenPublicConnections=4` e
+`NumPrivateConnections=0`. La misura riguarda la disponibilità a vuoto.
+Il monitor attuale segue un solo ospite per inventario e uscita.
+Restano da verificare gli ingressi simultanei e la permanenza degli altri
+giocatori dopo una disconnessione.
+
 ## 1. Verifica senza gioco
 
 Usare Python 3.12 a 64 bit e Git for Windows disponibile nel `PATH`. Eseguire i comandi PowerShell dalla radice del progetto. `python` indica l'interprete 3.12. I test usano solo la libreria standard, dati sintetici e una copia temporanea dei sorgenti. Non occorrono Steam, il gioco, il salvataggio, GNU patch o WSL.
@@ -28,7 +79,7 @@ python -I -B -X utf8 experiments/windows/portable_tests.py
 python -I -B -X utf8 experiments/windows/run_empty.py check-host
 ```
 
-I primi due comandi hanno superato **63 test Windows e 479 test portabili** del laboratorio `diagnosi50`. La selezione portabile comprende 479 test su 492. Le 13 esclusioni esplicite in [portable_tests.py](portable_tests.py) riguardano gli identificativi Unix, gli spazi dei nomi Linux, le convenzioni POSIX e i collegamenti simbolici. Le eccezioni non modificano i test originali.
+I primi due comandi hanno superato **201 test Windows e 479 test portabili** del laboratorio `diagnosi50`. La selezione portabile comprende 479 test su 492. Le 13 esclusioni esplicite in [portable_tests.py](portable_tests.py) riguardano gli identificativi Unix, gli spazi dei nomi Linux, le convenzioni POSIX e i collegamenti simbolici. Le eccezioni non modificano i test originali.
 
 `check-host` usa Windows PowerShell e `Get-NetUDPEndpoint` in sola lettura. Il codice 2 segnala condizioni incompatibili con la prova, frequenti su un desktop normale. Il codice 1 segnala un errore, ad esempio un controllo di sistema non accessibile. Lo stato di Steam Cloud viene controllato separatamente solo quando si richiede la prova. Un esito favorevole di `check-host` non garantisce l'isolamento futuro.
 
@@ -98,7 +149,7 @@ Con la sola interfaccia di loopback il motore ha raggiunto The Dust e aperto UDP
 
 ### Verifica della compatibilità dei DLC
 
-Per entrambi i profili, [compose.py](compose.py) riproduce le opzioni Linux `--dlc-trace --refresh-before-travel --init-compatibility` con `DlcTrace(..., before=True, compatibility=True)`. Il [sensore](../../sensor.py) aspetta il consenso di [travel_ready](../../dlc_trace.py) prima di chiamare `ServerTravel`. Con il server vuoto in MenuMap e il gestore inattivo, il codice chiede una sola volta `engine.DLCManager.RefreshDLC(True, False)`. Dopo la conclusione dell’enumerazione attende almeno sei secondi. L’annuncio LAN usa `refresh=False` per evitare un secondo aggiornamento. La verifica del contenuto e delle licenze rimane affidata al gioco.
+Per tutti i profili, [compose.py](compose.py) riproduce le opzioni Linux `--dlc-trace --refresh-before-travel --init-compatibility` con `DlcTrace(..., before=True, compatibility=True)`. Il [sensore](../../sensor.py) aspetta il consenso di [travel_ready](../../dlc_trace.py) prima di chiamare `ServerTravel`. Con il server vuoto in MenuMap e il gestore inattivo, il codice chiede una sola volta `engine.DLCManager.RefreshDLC(True, False)`. Dopo la conclusione dell’enumerazione attende almeno sei secondi. L’annuncio LAN usa `refresh=False` per evitare un secondo aggiornamento. La verifica del contenuto e delle licenze rimane affidata al gioco.
 
 Il controllo di avvio Windows verifica anche la sequenza registrata prima di dichiarare pronto il server. Per vedere i dettagli di una singola esecuzione, impostare `$observer` sul percorso della sua cartella privata `sdk_mods` e usare
 

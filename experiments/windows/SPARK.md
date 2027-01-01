@@ -129,6 +129,37 @@ Le prove richiedono la [preparazione del profilo vuoto su Windows](README.md) e 
 
 Le prove richiedono Steam Cloud di BL2 disattivato e nessuno slot personaggio nella VM. I controlli dell’indice e del profilo online richiedono impronte locali verificate separatamente per riusare i dati di prova. Tenere privati impronte, registri grezzi, contenuti della cartella di controllo e file di gioco. Le modalità di prova sono limitate a 15 minuti per processo, con arresto tramite il file `STOP` nella cartella di controllo.
 
+## Login del controller durante il download TMS
+
+Il confronto usa lo stesso client Steam online nella VM. La sonda legge gli esiti
+di funzioni native solo durante `WillowPlayerController.DownloadPatcherFiles`.
+Rimuove gli osservatori temporanei all’uscita e limita le letture a 32.
+Conserva i nomi dei metodi e gli esiti booleani, senza parametri di rete.
+
+| Misura | Menu originale | Dedicato in MenuMap |
+|---|---|---|
+| Giocatori locali | 1 | 0 |
+| Controller associato a un Player | sì | no |
+| Pawn | assente | assente |
+| Stesso OnlineSub del mondo | sì | sì |
+| Nome del file di aggiornamento disponibile | sì | sì |
+| GetLoginStatus del sottosistema durante la chiamata | connesso | chiamata non osservata |
+| GetLoginStatus del controller | connesso | non connesso |
+| IssueSparkRequest per il file | sì | assente |
+| TMS completato | sì | no |
+
+Nel menu la richiesta è iniziata a 333,345 s e la risposta è arrivata a
+333,701 s. A 338,340 s Spark era inizializzato al passo 5. Nel dedicato
+il controller temporaneo aveva una voce nella lista di replica ma nessun
+Player. Il controller ha terminato il download senza inoltrare la richiesta.
+Il supervisore lo ha arrestato in MenuMap. Il conteggio per il timeout di
+risposta parte ora dalla chiamata effettiva, separatamente dalla preparazione.
+
+Il risultato individua una differenza di login dentro il gioco. Un accesso
+Steam valido per il processo non assicura il login del controller. Resta da
+individuare un percorso nativo supportato senza utente locale. Il test non
+modifica gli esiti della verifica e non imposta lo stato TMS.
+
 ## Verifica senza gioco
 
 Dalla radice del ramo Windows, con Python 3.12 e Git disponibili, eseguire i test sintetici e quelli portabili.

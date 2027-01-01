@@ -94,17 +94,23 @@ def _play_probe():
     return "\n".join((guest, origin, throws, play, _POLL))
 
 
-def prepare(files, plan, *, create=False):
+def prepare(files, plan, *, create=False, preflight=False):
     """Require the original, compiled empty observer and each expected travel URL."""
-    if (type(create) is not bool or plan.get("profile") != "empty"
-            or plan.get("args") != list(compose.ARGS) or plan.get("environment") != {}
+    source = "caverns4" if preflight else "empty"
+    options = compose.options(source)
+    target = compose.CAVERNS if preflight else compose.TARGET
+    private_options = PRIVATE_OPTIONS.replace("MaxPlayers=1", "MaxPlayers=4") if preflight else PRIVATE_OPTIONS
+    if (type(create) is not bool or type(preflight) is not bool or (preflight and create)
+            or plan.get("profile") != source
+            or plan.get("args") != compose.arguments(source) or plan.get("environment") != {}
             or any(plan.get(k) != v for k, v in dict(app=49520, build=9218157, level=50,
                                                       mode=2, missions=287, stations=73).items())):
         raise ValueError("Invalid source profile")
     ini = files[lab.CONFIG]
     text = files[MAIN].decode("utf-8")
-    if (ini.count(b"LocalOptions=" + compose.OPTIONS.encode()) != 1
-            or text.count(compose.OPTIONS) != 3 or text.count(LAN_BINDING) != 1
+    if (ini.count(b"LocalOptions=" + options.encode()) != 1
+            or text.count(options) != 3 or text.count(LAN_BINDING) != 1
+            or preflight and text.count("if FIXED_TRAVEL.ready(world,engine):") != 1
             or text.count("before=True, compatibility=True") != 1 or text.count("PLAY_PROBE = None") != 1):
         raise ValueError("Unknown empty profile template")
     private = Path(__file__).with_name("spark_path.py").read_text(encoding="utf-8") + "\n"
@@ -112,7 +118,7 @@ def prepare(files, plan, *, create=False):
     private += "\n" + Path(__file__).with_name("private_invite.py").read_text(encoding="utf-8")
     binding = ("LAN = PrivateSession(unrealsdk, TRAVEL_TARGET, DEST.with_name('private_session.jsonl'), "
                f"campaign_level=50, create={create})")
-    changed = text.replace(compose.OPTIONS, PRIVATE_OPTIONS).replace(LAN_BINDING, private + "\n" + binding)
+    changed = text.replace(options, private_options).replace(LAN_BINDING, private + "\n" + binding)
     travel = "        if MAP_START is not None:MAP_START.register()\n        travel_attempted=True"
     if changed.count(travel) != 1 or changed.index(travel) < changed.index("not TRACE.travel_ready(world,engine)"):
         raise ValueError("Unexpected travel boundary")
@@ -125,7 +131,7 @@ def prepare(files, plan, *, create=False):
                                       "            return False\n" + ready)
     if create:
         changed = changed.replace("PLAY_PROBE = None", _play_probe())
-    modified = ini.replace(compose.OPTIONS.encode(), PRIVATE_OPTIONS.encode())
+    modified = ini.replace(options.encode(), private_options.encode())
     if create:
         # UE3 merges these with the engine defaults. Limit the detail to online
         # sessions in the disposable VM. Do not copy the raw log off the VM.
@@ -136,5 +142,5 @@ def prepare(files, plan, *, create=False):
     if "?bislanmatch=true" in changed.lower() or b"?bislanmatch=true" in modified.lower():
         raise ValueError("Residual LAN destination")
     compile(changed, "sdk_mods/__main__.py", "exec")
-    args = ["server", compose.TARGET + PRIVATE_OPTIONS, *compose.ARGS[2:]]
+    args = ["server", target + private_options, *compose.ARGS[2:]]
     return {lab.CONFIG: modified, MAIN: changed.encode("utf-8")}, args

@@ -68,8 +68,120 @@ class EmptyTrialTests(unittest.TestCase):
         data = "".join(json.dumps(row) + "\r\n" for row in self.rows[name])
         (self.root / (name + ".jsonl")).write_bytes(data.encode("utf-8"))
 
-    def check(self, udp=10., beacon=3.):
-        return checker.check_empty(self.root, self.log, udp, beacon)
+    def check(self, udp=10., beacon=3., *, fixed=False, capacity=1):
+        return checker.check_empty(self.root, self.log, udp, beacon, fixed=fixed, capacity=capacity)
+
+    def caverns(self):
+        self.log.write_text(test_evidence.MENU + "Log: Bringing World Caverns_P.TheWorld up for play (30)\n",
+                            encoding="utf-8")
+        for i, row in enumerate(self.rows["world"]):
+            row["wall"] = 100 + i
+            if "world" in row:
+                row["world"] = "Caverns_P"
+        self.rows["startup"][2]["world"] = "caverns_p"
+        self.rows["dlc"][-2]["level"] = "caverns_p"
+        self.rows["dlc"][-1]["world"] = "caverns_p"
+        events = self.rows["compare"]
+        del events[2:4]
+        events[1]["world"] = events[-1]["state"]["world"] = "caverns_p"
+        events[-1]["seq"] = 2
+        visible = ["Caverns_Top", "Caverns_FX", "Caverns_Dynamic", "Caverns_Light",
+                   "Caverns_Audio", "Caverns_Skybox", "Caverns_Combat"]
+        self.rows["loader"].insert(3, dict(phase="travel", t=4, layers=[7, 7, 7], visible=visible))
+        self.rows["fixed_travel"] = [dict(event="registered", guards=6, hooks=6, wall=102.5)]
+        for name in self.rows:
+            self.write(name)
+
+    def test_fixed_requires_actual_final_map(self):
+        self.assertFalse(self.check(fixed=True)["ready"])
+        self.caverns()
+        self.assertFalse(self.check()["ready"])
+        self.assertFalse(self.check(fixed=1)["ready"])
+        self.assertTrue(self.check(fixed=True)["ready"])
+        self.assertFalse(self.check(udp=9.9, fixed=True)["ready"])
+        self.assertFalse(self.check(beacon=2.9, fixed=True)["ready"])
+        log = self.log.read_text(encoding="utf-8")
+        for bad in (test_evidence.MAP, log + test_evidence.MAP, log + log, log + "ShutdownAfterError\n"):
+            self.log.write_text(bad, encoding="utf-8")
+            self.assertFalse(self.check(fixed=True)["ready"])
+
+    def test_fixed_registration_must_be_unique_fresh_and_successful(self):
+        self.caverns()
+        name = "fixed_travel"
+        record = self.rows[name][0]
+        (self.root / (name + ".jsonl")).unlink()
+        self.assertFalse(self.check(fixed=True)["ready"])
+        for change in (dict(guards=5), dict(guards=6.0), dict(hooks=True), dict(hooks=5),
+                       dict(wall=99), dict(wall=104), dict(event="failed"), dict(wall=None)):
+            with self.subTest(change=change), patch.dict(record, change):
+                self.write(name)
+                self.assertFalse(self.check(fixed=True)["ready"])
+        for extra in (dict(event="failed"), record):
+            self.rows[name] = [record, extra]
+            self.write(name)
+            self.assertFalse(self.check(fixed=True)["ready"])
+        self.rows[name] = [dict(record, hooks=8), dict(event="blocked", wall=102.8)]
+        self.write(name)
+        self.assertTrue(self.check(fixed=True)["ready"])
+
+    def test_four_slots_require_matching_world_and_lan_on_caverns(self):
+        def ready():
+            return self.check(fixed=True, capacity=4)["ready"]
+        for invalid in (False, True, 0, 1.0, 2, 3, 4, 5, "4"):
+            self.assertFalse(self.check(capacity=invalid)["ready"])
+        self.caverns()
+        self.assertFalse(ready())
+        for invalid in (False, True, 0, 1.0, 2, 3, 4.0, 5, "4"):
+            self.assertFalse(self.check(fixed=True, capacity=invalid)["ready"])
+        for row in self.rows["world"][-2:]:
+            row["limit"] = 4
+        self.write("world")
+        self.assertFalse(ready())
+        for row in self.rows["lan"][-2:]:
+            row["flags"] = dict(row["flags"], NumPublicConnections=4, NumOpenPublicConnections=4)
+        self.write("lan")
+        self.assertTrue(ready())
+        self.assertFalse(self.check(fixed=True)["ready"])
+        for i in (-2, -1):
+            with patch.dict(self.rows["world"][i], limit=1):
+                self.write("world")
+                self.assertFalse(ready())
+            self.write("world")
+            flags = self.rows["lan"][i]["flags"]
+            for key, value in flags.items():
+                with self.subTest(key=key, i=i), patch.dict(flags, {key: 1 if value != 1 else 0}):
+                    self.write("lan")
+                    self.assertFalse(ready())
+            self.write("lan")
+        self.assertTrue(ready())
+
+    def test_fixed_rejects_stale_map_layers_journals_and_shared_gates(self):
+        self.caverns()
+        for name, i, change in (
+                ("world", -1, dict(world="Interlude_P")), ("world", -1, dict(seconds=1.5)),
+                ("world", -1, dict(local=1)), ("world", -1, dict(identities=1)),
+                ("world", -1, dict(streaming=0)), ("world", -1, dict(level="caverns_p")),
+                ("world", -1, dict(loading=1)), ("world", -1, dict(game="Other")),
+                ("loader", 1, dict(accepted=False)), ("loader", 3, dict(layers=[7, 7, 6])),
+                ("loader", 3, dict(visible=["Caverns_Top"] * 7)),
+                ("loader", 3, dict(visible=self.rows["loader"][3]["visible"][:-1] + ["Other"])),
+                ("loader", 3, dict(visible=[str(j) for j in range(7)])),
+                ("loader", 4, dict(inherited=True)), ("loader", -2, dict(entries=72)),
+                ("loader", -1, dict(t=13)), ("compare", 0, dict(journal_result=False)),
+                ("compare", 1, dict(world="interlude_p")), ("compare", 1, dict(validated=False)),
+                ("compare", -1, dict(state=dict(self.rows["compare"][-1]["state"], world="interlude_p"))),
+                ("compare", -1, dict(mode=1)), ("compare", -1, dict(t=14)),
+                ("startup", 2, dict(world="interlude_p")), ("startup", 4, dict(resolved=286)),
+                ("startup", -1, dict(count=1)), ("dlc", -1, dict(world="interlude_p")),
+                ("dlc", -1, dict(RejectedContent=1)), ("dlc", 2, dict(compatibility=False)),
+                ("lan", -1, dict(lan_port=7777)), ("mission", -1, dict(bound=True)),
+                ("join", -1, dict(gri_state=1))):
+            with self.subTest(name=name, i=i, change=change):
+                with patch.dict(self.rows[name][i], change):
+                    self.write(name)
+                    self.assertFalse(self.check(fixed=True)["ready"])
+                self.write(name)
+        self.assertTrue(self.check(fixed=True)["ready"])
 
     def test_complete_native_trial(self):
         self.assertTrue(self.check()["ready"])

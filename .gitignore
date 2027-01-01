@@ -144,6 +144,8 @@
 !/experiments/windows/run_empty.py
 !/experiments/windows/test_run_empty.py
 !/experiments/windows/test_serve.py
+!/experiments/windows/fixed_travel.py
+!/experiments/windows/test_fixed_travel.py
 !/experiments/windows/check_guest.py
 !/experiments/windows/test_check_guest.py
 !/experiments/windows/check_dlc.py

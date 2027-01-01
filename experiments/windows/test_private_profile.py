@@ -25,6 +25,29 @@ class PrivateProfileTests(unittest.TestCase):
         cls.plan = dict(profile="empty", args=list(compose.ARGS), app=49520, build=9218157,
                         level=50, mode=2, missions=287, stations=73, environment={})
 
+    def test_four_slot_map_can_only_be_observed(self):
+        fixed = {profile.MAIN: compose.observer(self.root / "server", *compose.project(synthetic()), "caverns4"),
+                 lab.CONFIG: compose.engine_ini(INI, "caverns4")}
+        plan = dict(self.plan, profile="caverns4", args=compose.arguments("caverns4"))
+        with self.assertRaises(ValueError):
+            profile.prepare(fixed, plan, create=True, preflight=True)
+        with self.assertRaises(ValueError):
+            profile.prepare(self.files, self.plan, preflight=True)
+        files, args = profile.prepare(fixed, plan, preflight=True)
+        self.assertTrue(args[1].startswith("Caverns_P?dedicated=true?bIsLanMatch=false?MaxPlayers=4"))
+        self.assertIn("bShouldAdvertise=false?NumPublicConnections=0", args[1])
+        self.assertEqual(files[profile.MAIN].count(b"bIsLanMatch=false?MaxPlayers=4"), 3)
+        self.assertIn(b"if FIXED_TRAVEL.ready(world,engine):", files[profile.MAIN])
+        sdk = SimpleNamespace(hooks=SimpleNamespace(Type=SimpleNamespace(PRE=0, POST=1), add_hook=Mock()),
+                              find_all=lambda cls: [])
+        context = {"__name__": "__main__", "__file__": str(self.root / "__main__.py")}
+        with patch.dict(sys.modules, unrealsdk=sdk), patch.dict(os.environ, {}, clear=True):
+            exec(files[profile.MAIN], context)
+        self.assertFalse(context["LAN"].create)
+        self.assertEqual(context["FIXED_TRAVEL"].capacity, 4)
+        with self.assertRaises(ValueError):
+            context["PrivateSession"](sdk, "Caverns_P", self.root / "test.jsonl", create=True)
+
     def test_explicit_private_request_and_passive_default(self):
         for create in (False, True):
             with self.subTest(create=create):

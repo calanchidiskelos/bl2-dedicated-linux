@@ -131,15 +131,94 @@ def sp_tms_info(sdk):
     return dict(instances=inventory, methods=methods)
 
 
+_DOWNLOAD = _CONTROLLER + ":DownloadPatcherFiles"
+_DOWNLOAD_OWNERS = ("Engine.Actor", "Engine.WorldInfo", "Engine.Controller", "Engine.PlayerController",
+                    "Engine.OnlineSubsystem", "Engine.OnlinePlayerInterface", _CONTROLLER, _SPARK_IMPL,
+                    "OnlineSubsystemSteamworks.OnlineSubsystemSteamworks",
+                    "OnlineSubsystemSteamworks.SparkInterfaceSteamworks")
+_DOWNLOAD_CHECKS = ("IsLocalController", "IsLocalPlayerController", "IsLocalPlayer", "IsPrimaryPlayer",
+                    "IsPrimaryPlayerController", "IsNetMode", "IsStandalone", "IsDedicatedServer",
+                    "IsNetworkConnected", "IsOnline", "IsLoggedIn", "GetLoginStatus", "IsSparkEnabled",
+                    "IsShiftEnabled", "IsTmsComplete", "GetDownloadPatcherFileName", "IssueSparkRequest",
+                    "IssueSparkStringRequest")
+
+
+def sp_download_context(pc):
+    """Compare object relationships without recording any object, identifier or player data."""
+    return dict(player=sp_read(lambda: pc.Player is not None), pawn=sp_read(lambda: pc.Pawn is not None),
+                pri=sp_read(lambda: pc.PlayerReplicationInfo is not None),
+                dedicated=sp_read(lambda: int(pc.WorldInfo.NetMode) == 1),
+                subsystem=sp_read(lambda: pc.OnlineSub is not None),
+                player_interface=sp_read(lambda: pc.PlayerInterface is not None),
+                same_subsystem=sp_read(lambda: pc.OnlineSub is not None and pc.OnlineSub == pc.WorldInfo.Game.OnlineSub),
+                same_player_interface=sp_read(lambda: pc.PlayerInterface is not None
+                                              and pc.PlayerInterface == pc.OnlineSub.PlayerInterface))
+
+
+class _DownloadWatch:
+    """Short-lived POST observers on reflected implementations, including Steamworks overrides."""
+    def __init__(self, sdk, pc, thread):
+        import threading
+        self.paths, self.checks = [], []
+        self.hooks = sdk.hooks
+        self.tag = "bl2_download_watch_" + str(thread)
+        self.active = True
+
+        def observer(path, method):
+            def post(_obj, _args, result, _fn):
+                if not self.active or thread != threading.get_ident() or len(self.checks) >= 32:
+                    return
+                row = dict(path=path)
+                if type(result) is bool:
+                    row["boolean"] = result
+                elif method == "GetDownloadPatcherFileName" and type(result) is str:
+                    row["has_name"] = bool(result)
+                elif method == "GetLoginStatus":
+                    label = sp_read(lambda: result.name)
+                    if type(label) is str and label in ("LS_LoggedIn", "LS_NotLoggedIn", "LS_UsingLocalProfile"):
+                        row["logged_in"] = label == "LS_LoggedIn"
+                self.checks.append(row)
+            return post
+
+        # Resolve the methods on live objects. Never call them to produce a sample.
+        spark = sp_read(lambda: sdk.find_object("WillowGame.WillowGameEngine",
+                                                "Transient.WillowGameEngine_0").SparkInterface)
+        for owner in (pc, sp_read(lambda: pc.WorldInfo), sp_read(lambda: pc.OnlineSub),
+                      sp_read(lambda: pc.OnlineSub.PlayerInterface), sp_read(lambda: pc.PlayerInterface), spark):
+            if owner is None:
+                continue
+            for key in _DOWNLOAD_CHECKS:
+                path = sp_read(lambda: str(getattr(owner, key).func._path_name()))
+                if not path or path in self.paths:
+                    continue
+                kind, _, method = path.partition(":")
+                if kind not in _DOWNLOAD_OWNERS or key != method:
+                    continue
+                if sp_read(lambda: self.hooks.add_hook(path, self.hooks.Type.POST, self.tag,
+                                                       observer(path, key))) is True:
+                    self.paths.append(path)
+
+    def close(self):
+        self.active = False
+        for path in self.paths:
+            sp_read(lambda: self.hooks.remove_hook(path, self.hooks.Type.POST, self.tag))
+        return self.checks
+
+
 def sp_press_trace(sdk, emit):
     """Observe nested calls through the SDK. No delegate, argument or instance identity is retained."""
     import threading
     # The embedded Python runtime may recreate its thread state between
     # callbacks on the same game thread. Do not rely on threading.local().
     stacks = {}
+    downloads = {}
     hooks = sdk.hooks
     installed = []
     counts = {}
+
+    def close_download(thread):
+        watch = downloads.pop(thread, None)
+        return watch.close() if watch is not None else []
 
     def observe(path, entering):
         def action(obj, _args, result, func):
@@ -150,10 +229,12 @@ def sp_press_trace(sdk, emit):
                 stack = stacks.setdefault(thread, [])
                 if entering:
                     if len(stack) >= 48:
+                        close_download(thread)
                         stack.clear()
                         emit(gap=True, path=path)
                     stack.append(path)
                 elif not stack or stack.pop() != path:
+                    close_download(thread)
                     stacks.pop(thread, None)
                     emit(gap=True, path=path)
                     return
@@ -161,6 +242,9 @@ def sp_press_trace(sdk, emit):
                     stacks.pop(thread, None)
                 key = (path, entering)
                 counts[key] = count = counts.get(key, 0) + 1
+                checks = None
+                if path == _DOWNLOAD and not entering and path not in stack:
+                    checks = close_download(thread)
                 if count > 10:
                     return
                 desc = sp_read(lambda: func.func) or sp_read(lambda: func._func)
@@ -172,6 +256,13 @@ def sp_press_trace(sdk, emit):
                         data["signature"] = sp_read(lambda: sp_params(desc))
                 elif type(result) is bool:
                     data["boolean"] = result
+                if path == _DOWNLOAD:
+                    if entering and path not in stack[:-1]:
+                        data["context"] = sp_download_context(obj)
+                        watch = downloads[thread] = _DownloadWatch(sdk, obj, thread)
+                        data["monitored"] = watch.paths
+                    elif checks is not None:
+                        data["checks"] = checks
                 if path == _SPARK_IMPL + ":GetDownloadPatcherFileName" and not entering:
                     data["has_name"] = type(result) is str and bool(result)
                 if path == _CONTROLLER + ":OnDownloadedPatcherFile" and entering:
@@ -632,6 +723,7 @@ class ControllerFiles:
         self.reads = 0
         self.listener = None
         self.requested = False
+        self.request_at = None
 
     def bind_menu(self, spark, engine):
         """Bind the game's own completion handler on an unopened movie only."""
@@ -732,6 +824,7 @@ class ControllerFiles:
                      players=world.Game.NumPlayers, roster=len(world.GRI.PRIArray), elapsed_ms=round(elapsed * 1000),
                      subsystem=sp_read(lambda: self.pc.OnlineSub is not None),
                      player_interface=sp_read(lambda: self.pc.PlayerInterface is not None))
+            self.request_at = _sp_clock.monotonic()
             self.pc.DownloadPatcherFiles()
         if self.service != spark or not self.empty(engine):
             return "controller_context_lost"
@@ -743,7 +836,9 @@ class ControllerFiles:
                  ui_stopped=self.listener.stopped if self.listener else None)
         if self.failed or self.completed and not self.notified and done is False:
             return "controller_no_result"
-        if _sp_clock.monotonic() - self.since > 15:
+        # Spawning and optional menu setup have their own budget. A late
+        # request must still get the full response window.
+        if _sp_clock.monotonic() - self.request_at > 15:
             return "controller_timeout"
         return "ready" if self.reads >= 2 else "waiting"
 
@@ -751,7 +846,10 @@ class ControllerFiles:
 class SparkTrial:
     """One native request with no UI subscribers. Never set game or auth state."""
 
-    def __init__(self, sdk, log):
+    def __init__(self, sdk, log, *, capacity=1):
+        if type(capacity) is not int or capacity not in (1, 4):
+            raise ValueError("Invalid Spark trial capacity")
+        self.capacity = capacity
         self.sdk, self.log = sdk, log
         self.phase = "waiting"
         self.outcome = None
@@ -825,7 +923,7 @@ class SparkTrial:
             return
         if not (approved is True and free is True and int(world.NetMode) == 1
                 and len(engine.GamePlayers) == 0 and int(world.Game.NumPlayers) == 0
-                and int(world.Game.MaxPlayers) == 1):
+                and int(world.Game.MaxPlayers) == self.capacity):
             if self.phase == "pending" or self.startup is not None:
                 self.finish("context_changed")
             return

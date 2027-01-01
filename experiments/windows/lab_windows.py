@@ -84,6 +84,10 @@ def build(game, save, sdk, profile):
     """Return only disposable overlay files. No raw saves or account data."""
     local_disk(save)
     ini = verify_game(game)
+    if profile in compose.FIXED_PROFILES:
+        for name in (compose.CAVERNS, *compose.CAVERN_LAYERS):
+            if not stock(game / "WillowGame/CookedPCConsole" / (name + ".upk")).stat().st_size:
+                raise ValueError("Empty Caverns package")
     files = sdk_subset(sdk)
     seed, stations = compose.reference(save)
     files[CONFIG] = compose.engine_ini(ini, profile)
@@ -91,7 +95,7 @@ def build(game, save, sdk, profile):
         server = Path(tmp) / "server"
         export_server(server)
         files[Path("sdk_mods/__main__.py")] = compose.observer(server, seed, stations, profile)
-    plan = dict(profile=profile, args=list(compose.ARGS), app=49520, build=9218157,
+    plan = dict(profile=profile, args=compose.arguments(profile), app=49520, build=9218157,
                 level=seed["level"], mode=seed["mode"], missions=len(seed["missions"]),
                 stations=len(stations), sdk="3.8",
                 environment={k: "1" for k in compose.RESUME} if profile == "round50" else {})

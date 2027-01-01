@@ -1,4 +1,4 @@
-"""Assemble the two native server profiles from verified diagnosi50 sources."""
+"""Assemble native server profiles from verified diagnosi50 sources."""
 import ast
 import os
 from pathlib import Path
@@ -8,13 +8,64 @@ from campaign import campaign, completed_seed, visited_stations
 from private_audio import audio_settings
 from read_wsg import decode_wsg
 
-PROFILES = ("empty", "round50")
+FIXED_PROFILES = ("caverns", "caverns4")
+PROFILES = ("empty", "round50", *FIXED_PROFILES)
 TARGET = "Interlude_P"
+CAVERNS = "Caverns_P"
+CAVERN_LAYERS = tuple("Caverns_" + name for name in
+                       ("Audio", "Combat", "Dynamic", "FX", "Light", "Skybox", "Top"))
 OPTIONS = "?dedicated=true?bIsLanMatch=true?MaxPlayers=1"
 # Borderlands2.exe receives the server command directly. Launcher.exe consumes -NoLauncher.
 ARGS = ("server", TARGET + OPTIONS, "-log", "-forcelogflush", "-unattended",
         "-NoStartupMovies", "-Windowed", "-ResX=640", "-ResY=360")
 RESUME = ("BL2_LAB_RESUME", "BL2_SELECTION_RECOVERY", "BL2_DELAY_REOPEN", "BL2_EARLY_RETURN")
+
+
+def arguments(profile):
+    if profile not in PROFILES:
+        raise ValueError("Unknown profile")
+    if profile in FIXED_PROFILES:
+        return [ARGS[0], CAVERNS + options(profile), *ARGS[2:]]
+    return list(ARGS)
+
+
+def options(profile):
+    return OPTIONS.replace("MaxPlayers=1", "MaxPlayers=4") if profile == "caverns4" else OPTIONS
+
+
+def _caverns(source, profile):
+    """Adapt only known code in the pinned export, never mission or station data."""
+    def once(old, new):
+        nonlocal source
+        if source.count(old) != 1:
+            raise ValueError("Unexpected fixed-map template")
+        source = source.replace(old, new)
+
+    # Keep the loader's 73 original station names. The map lock is enforced on
+    # the server, independently of what the client shows in the terminal.
+    source = source.replace("'interlude_p'", "'caverns_p'").replace("'Interlude_P'", "'Caverns_P'")
+    once("world.ServerTravel('Interlude_P" + OPTIONS + "',True,False)",
+         "world.ServerTravel('Caverns_P" + OPTIONS + "',True,False)")
+    once("elif len(requested)!=6:return",
+         f"elif sorted(str(x.PackageName) for x in requested)!={sorted(CAVERN_LAYERS)!r}:return")
+    once("elif loaded!=6 or visible!=loaded:return",
+         "elif loaded!=len(requested) or visible!=loaded:return")
+    capacity = 4 if profile == "caverns4" else 1
+    if capacity == 4:
+        # Empty-world capacity measurement only. Keep the one-guest and
+        # private-online profiles untouched. Do not write open-slot counters.
+        for marker, count in (("world.Game.MaxPlayers!=1", 10), ("int(world.Game.MaxPlayers)==1", 1),
+                              (OPTIONS, 3), ("NumPublicConnections=1", 1)):
+            if source.count(marker) != count:
+                raise ValueError("Unexpected capacity template")
+            source = source.replace(marker, marker[:-1] + "4")
+    fixed = Path(__file__).with_name("fixed_travel.py").read_text(encoding="utf-8")
+    once("GUEST_TRAVEL = None", "GUEST_TRAVEL = None\n" + fixed +
+         f"\nFIXED_TRAVEL = FixedTravel(unrealsdk, DEST.with_name('fixed_travel.jsonl'), capacity={capacity})")
+    once("        LAN.observe(world,engine)\n    if (TRAVEL_TARGET",
+         "        if FIXED_TRAVEL.ready(world,engine):\n"
+         "            LAN.observe(world,engine)\n    if (TRAVEL_TARGET")
+    return source
 
 
 def reference(path: Path):
@@ -46,7 +97,7 @@ def engine_ini(data, profile):
     """Apply the same dedicated options to a private, disposable INI only."""
     if profile not in PROFILES or data.count(b"Map=MenuMap.umap") != 2 or data.count(b";LocalOptions=?listen") != 1:
         raise ValueError("Unexpected profile or engine defaults")
-    data = data.replace(b";LocalOptions=?listen", b"LocalOptions=" + OPTIONS.encode("ascii"))
+    data = data.replace(b";LocalOptions=?listen", b"LocalOptions=" + options(profile).encode("ascii"))
     if profile == "round50":
         driver = b"[IpDrv.TcpNetDriver]\r\nInitialConnectTimeout=60.0\r\nConnectionTimeout=30.0\r\n"
         if data.count(driver) != 1:
@@ -120,6 +171,10 @@ def observer(server: Path, seed, stations, profile):
                           "source_cleanup=False,purge_window=False,native_rejoin=True,recover_dust=True)"),
         )
     source = read("sensor")
+    if profile in FIXED_PROFILES:
+        # Substitute the private reference only after adapting the code.
+        bindings["WORLD_SEED"] = "WorldSeed(unrealsdk, INIT_WATCH, __FIXED_SEED__, TRAVEL_TARGET)"
+        bindings["LOADER_TRIAL"] = bindings["LOADER_TRIAL"].replace(repr(stations), "__FIXED_STATIONS__")
     for key, value in bindings.items():
         marker = key + " = None"
         if source.count(marker) != 1:
@@ -131,5 +186,11 @@ def observer(server: Path, seed, stations, profile):
             code = _guest_reader(read("play_probe")) + code
         source = source.replace(marker, code + key + " = " + value)
     source = parts("discovery", "world_seed", "init_watch", "dlc_trace") + source
+    if profile in FIXED_PROFILES:
+        source = _caverns(source, profile)
+        if source.count("__FIXED_SEED__") != 1 or source.count("__FIXED_STATIONS__") != 1:
+            raise ValueError("Unexpected campaign template")
+        source = re.sub(r"__FIXED_(SEED|STATIONS)__",
+                        lambda m: repr(seed if m[1] == "SEED" else stations), source)
     compile(source, "sdk_mods/__main__.py", "exec")
     return source.encode("utf-8")

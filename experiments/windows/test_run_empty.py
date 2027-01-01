@@ -146,7 +146,8 @@ class HostGuards(unittest.TestCase):
         def tick():
             clock[0] += 2.5
             return sequence.pop(0)
-        def ready(observer, log, game, beacon):
+        def ready(observer, log, game, beacon, *, fixed, capacity):
+            self.assertEqual((fixed, capacity), (False, 1))
             return {"ready": game >= 10 and beacon >= 3}
         with patch.object(run, "snapshot", side_effect=tick), patch.object(run.time, "sleep"), \
              patch.object(run.time, "monotonic", side_effect=lambda: clock[0]), \

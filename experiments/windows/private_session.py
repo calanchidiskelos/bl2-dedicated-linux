@@ -176,7 +176,8 @@ def _private_transport(interface, key):
 class PrivateSession(LanSession):
     def __init__(self, sdk, target, logfile, refresh=False, via_loader=False, *,
                  campaign_level=None, create=False):
-        if type(create) is not bool or refresh or via_loader or target.lower() != "interlude_p":
+        if (type(create) is not bool or refresh or via_loader or
+                target.lower() not in (("interlude_p",) if create else ("interlude_p", "caverns_p"))):
             raise ValueError("Invalid private session profile")
         super().__init__(sdk, target, logfile, campaign_level=campaign_level)
         self.create = create
@@ -333,7 +334,7 @@ class PrivateSession(LanSession):
     def observe(self, world, engine):
         now = maybe(lambda: float(world.TimeSeconds))
         if (self.samples >= 180 or now is None or not math.isfinite(now) or now < 2 or now < self.last + 3
-                or maybe(lambda: str(world._path_name()).split(".")[0].lower()) != "interlude_p"):
+                or maybe(lambda: str(world._path_name()).split(".")[0].lower()) != self.target.lower()):
             return
         self.last = now
         self.samples += 1
@@ -362,7 +363,8 @@ class PrivateSession(LanSession):
                 (spark_mode == "menu" and not self.create and self.spark_test is not None
                  and self.spark_test.sent and eligible and (vacant or status not in ("no_settings", "absent")))):
             if self.spark_test is None:
-                self.spark_test = SparkTrial(self.sdk, self.log)
+                self.spark_test = (SparkTrial(self.sdk, self.log, capacity=4) if self.target.lower() == "caverns_p"
+                                   else SparkTrial(self.sdk, self.log))
             try:
                 self.spark_test.tick(world, engine, approved=eligible and login is True and now >= 12,
                                      free=(vacant and maybe(lambda: len(sub.Sessions)) == 0
@@ -400,6 +402,14 @@ class PrivateSession(LanSession):
                  confirmed=self.confirmed, create_available=callable(maybe(lambda: interface.CreateOnlineGame)),
                  invite_methods=_private_invites(interface, player, maybe(lambda: sub.PlayerInterfaceEx))
                  if self.samples == 1 else None)
+        if self.target.lower() == "caverns_p":
+            # This profile can measure prerequisites, never announce or invite.
+            self.log(action="caverns_preflight", capacity=maybe(lambda: int(game.MaxPlayers)),
+                     empty=maybe(lambda: game.NumPlayers == 0 and not len(engine.GamePlayers)
+                                 and not len(world.GRI.PRIArray)),
+                     login=login, eligible=eligible, vacant=vacant,
+                     spark_ready=maybe(lambda: self.spark_test.private_probe_allowed(engine)) is True)
+            return
         if self.create and self.readbacks in (2, 6, 12, 30, 45):
             self.log(action="transport", resolved=_private_transport(interface, key),
                      post_start=self.started_once, state=state, spark=_spark_status(engine))

@@ -215,7 +215,10 @@ def isolated_check(s, steam, game_pid, pins, config_hash):
 
 
 def launch(control, create, *, inspect_offline=False, spark_only=False, spark_private=False, spark_menu=False,
-           attended=False, title_read=False, startup_files=False, controller_files=False, menu_listener=False):
+           attended=False, title_read=False, startup_files=False, controller_files=False, menu_listener=False,
+           preflight=False):
+    if preflight and (not spark_only or title_read or startup_files or create):
+        raise ValueError("environment")
     if menu_listener and not controller_files:
         raise ValueError("environment")
     if controller_files and (not spark_menu or title_read or startup_files):
@@ -252,7 +255,12 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
     root = Path(os.environ["LOCALAPPDATA"])
     game_files, plan = lab.build(GAME, Path(r"D:\BL2\Input\Save0003.sav"),
                                  Path(r"D:\BL2\Input\willow2-sdk.zip"), "empty")
-    overlay, args = private_profile.prepare(game_files, plan, create=create)
+    if preflight:
+        fixed, fixed_plan = lab.build(GAME, Path(r"D:\BL2\Input\Save0003.sav"),
+                                      Path(r"D:\BL2\Input\willow2-sdk.zip"), "caverns4")
+        overlay, args = private_profile.prepare(fixed, fixed_plan, preflight=True)
+    else:
+        overlay, args = private_profile.prepare(game_files, plan, create=create)
     if attended:
         if args.count("-unattended") != 1 or args[0] != "server":
             raise ValueError("environment")
@@ -333,7 +341,7 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
                     raise ValueError("visibility")
                 if samples:
                     latest = samples[-1]
-                    dlc = check_dlc.check_dlc(obs)["ready"]
+                    dlc = check_dlc.check_dlc(obs, fixed=True)["ready"] if preflight else check_dlc.check_dlc(obs)["ready"]
                     previous, fresh, live = session_sample(samples, time.monotonic(), previous)
                     summary.update(auth=fresh and latest["logged_in"] is True,
                                    eligible=fresh and latest["eligible"] is True,
@@ -366,6 +374,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--control-dir", type=Path, required=True)
     parser.add_argument("--create-private", action="store_true")
+    parser.add_argument("--caverns-preflight", action="store_true",
+                        help="Measure four-slot world and Spark only. Requires --spark-only. Never advertises.")
     parser.add_argument("--inspect-offline", action="store_true")
     parser.add_argument("--spark-only", action="store_true")
     parser.add_argument("--spark-private", action="store_true")
@@ -381,7 +391,8 @@ if __name__ == "__main__":
         phase = launch(control, cli.create_private, inspect_offline=cli.inspect_offline, spark_only=cli.spark_only,
                        spark_private=cli.spark_private, spark_menu=cli.spark_menu, attended=cli.attended,
                        title_read=cli.title_read, startup_files=cli.startup_files,
-                       controller_files=cli.controller_files, menu_listener=cli.menu_listener)
+                       controller_files=cli.controller_files, menu_listener=cli.menu_listener,
+                       preflight=cli.caverns_preflight)
         control.write(phase)
     except Exception as exc:
         # Never copy untrusted exception messages or paths into telemetry.

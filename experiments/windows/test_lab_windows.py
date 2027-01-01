@@ -78,7 +78,8 @@ class NativeProfileTests(unittest.TestCase):
         for profile in compose.PROFILES:
             data = compose.engine_ini(INI, profile)
             self.assertEqual(data.count(b"Map=MenuMap.umap"), 2)
-            self.assertIn(b"LocalOptions=?dedicated=true?bIsLanMatch=true?MaxPlayers=1", data)
+            count = 4 if profile == "caverns4" else 1
+            self.assertIn(f"LocalOptions=?dedicated=true?bIsLanMatch=true?MaxPlayers={count}".encode(), data)
             self.assertIn(b"bMuteAudioWhenNotInFocus=FALSE", data)
             self.assertEqual(data.count(b"=120.0"), 2 if profile == "round50" else 0)
             self.assertEqual(b"-Suppress=DevNet" in data, profile == "round50")
@@ -108,7 +109,22 @@ class NativeProfileTests(unittest.TestCase):
                 rows = [json.loads(row) for row in (output / "world.jsonl").read_text().splitlines()]
                 self.assertEqual([row["event"] for row in rows], ["init", "ready"])
                 self.assertTrue(api.add_hook.called)
-                self.assertEqual(context["TRAVEL_TARGET"], "Interlude_P")
+                fixed = profile in ("caverns", "caverns4")
+                target = "Caverns_P" if fixed else "Interlude_P"
+                self.assertEqual(context["TRAVEL_TARGET"], target)
+                self.assertEqual(context["WORLD_SEED"].target, target.lower())
+                self.assertEqual(compose.arguments(profile)[1], target + compose.options(profile))
+                if profile == "caverns4":
+                    self.assertEqual(program.count(b"MaxPlayers=4"), 3)
+                    self.assertNotIn(b"MaxPlayers=1", program)
+                    self.assertIn(b"NumPublicConnections=4,NumPrivateConnections=0", program)
+                    self.assertEqual(context["FIXED_TRAVEL"].capacity, 4)
+                self.assertEqual("FIXED_TRAVEL" in context, fixed)
+                if fixed:
+                    self.assertIn(b"world.ServerTravel('Caverns_P?", program)
+                    self.assertNotIn(b"world.ServerTravel('Interlude_P?", program)
+                    self.assertIn(b"if FIXED_TRAVEL.ready(world,engine):\n            LAN.observe", program)
+                    self.assertIn("Interlude", context["LOADER_TRIAL"].stations)
                 self.assertTrue(context["LOADER_TRIAL"].complete)
                 self.assertEqual(len(context["LOADER_TRIAL"].stations), 73)
                 self.assertEqual(context["LAN"].campaign_level, 50)

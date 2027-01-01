@@ -1,5 +1,6 @@
 """Opt-in empty-server test for an offline disposable Windows VM, never a LAN host."""
 import argparse
+from contextlib import contextmanager, ExitStack, nullcontext
 from hashlib import file_digest
 import json
 import os
@@ -287,7 +288,7 @@ def reuse_copy(local, files, control, log):
             raise ValueError("Private overlay changed " + path.name)
     archive = control.path / "previous"
     archive.mkdir()
-    logs = [trial / "sdk_mods" / (key + ".jsonl") for key in (*check_empty.STREAMS, "map_start")]
+    logs = [trial / "sdk_mods" / (key + ".jsonl") for key in (*check_empty.STREAMS, "map_start", "fixed_travel")]
     for path in [*logs, log]:
         if path.is_symlink() or path.resolve() != path:
             raise ValueError("Redirected diagnostic file")
@@ -296,6 +297,44 @@ def reuse_copy(local, files, control, log):
                 raise ValueError("Linked diagnostic file")
             path.rename(archive / path.name)
     return trial
+
+
+@contextmanager
+def temporary_sensor(trial, control, original, fixed):
+    """Keep original files and metadata intact for subsequent The Dust trials."""
+    relative = Path("sdk_mods/__main__.py")
+    changes = {p for p in fixed if fixed.get(p) != original.get(p)}
+    if original.keys() != fixed.keys() or changes not in ({relative}, {relative, lab.CONFIG}):
+        raise ValueError("Unexpected Caverns overlay")
+    if lab.CONFIG in changes:
+        old = b"LocalOptions=" + lab.compose.OPTIONS.encode()
+        new = b"LocalOptions=" + lab.compose.options("caverns4").encode()
+        if original[lab.CONFIG].count(old) != 1 or original[lab.CONFIG].replace(old, new) != fixed[lab.CONFIG]:
+            raise ValueError("Unexpected configuration change")
+    with ExitStack() as stack:
+        for item in sorted(changes):
+            stack.enter_context(_replacement(trial, control, original, fixed, item))
+        yield
+
+
+@contextmanager
+def _replacement(trial, control, original, fixed, relative):
+    path = lab.stock(trial / relative)
+    if path.stat().st_nlink != 1 or path.read_bytes() != original[relative]:
+        raise ValueError("Unexpected base sensor")
+    backup = control.path / ("original" + path.suffix)
+    if backup.exists() or backup.is_symlink():
+        raise ValueError("Backup already exists")
+    path.rename(backup)
+    try:
+        with path.open("xb") as stream:
+            stream.write(fixed[relative])
+        yield
+    finally:
+        if (lab.stock(backup).stat().st_nlink != 1 or backup.read_bytes() != original[relative]
+                or lab.stock(path).stat().st_nlink != 1 or path.read_bytes() != fixed[relative]):
+            raise ValueError("Sensor changed, original retained separately")
+        backup.replace(path)
 
 
 class ServerControl:
@@ -359,7 +398,8 @@ def failure_details(log, observer):
     return data
 
 
-def observe(process, log, observer, steam_pid, timeout=205, *, control=None, game=None, reuse=False, private=False):
+def observe(process, log, observer, steam_pid, timeout=205, *, control=None, game=None, reuse=False, private=False,
+            fixed=False, capacity=1):
     """Only credit consecutive endpoint observations owned by our child."""
     end = time.monotonic() + timeout
     since = {}
@@ -390,26 +430,36 @@ def observe(process, log, observer, steam_pid, timeout=205, *, control=None, gam
             return {"ready": False, "unexpected_save_data": True}
         if serving and len(since) != 2:
             return {"ready": False, "endpoint_lost": True}
+        if serving and fixed:
+            try:
+                guards = check_empty._rows(observer / "fixed_travel.jsonl")
+                if (guards[0].get("event") != "registered"
+                        or any(row.get("event") != "blocked" for row in guards[1:])):
+                    return {"ready": False, "guard_lost": True}
+            except (OSError, ValueError, IndexError, TypeError, RecursionError):
+                return {"ready": False, "guard_lost": True}
         if not serving and "game" in since and ("beacon" in since or private):
-            status = check_empty.check_empty(observer, log, now - since["game"], now - since.get("beacon", now))
+            status = check_empty.check_empty(observer, log, now - since["game"], now - since.get("beacon", now),
+                                             fixed=fixed, capacity=capacity)
             if status["ready"] and "beacon" in since and process.poll() is None and time.monotonic() < end:
                 if not control:
                     return status
                 serving = True
         if control:
             control.write("serving" if serving else "starting",
-                          dict(status, game_udp=bool(sample["game"]), beacon_udp=bool(sample["beacon"])))
+                          dict(status, game_udp=bool(sample["game"]), beacon_udp=bool(sample["beacon"]),
+                               capacity_four=capacity == 4, fixed_map=fixed))
         time.sleep(2 if serving else 0.5)
     if control:
         return dict(status, ready=False, child_exited=process.poll() is not None, timed_out=not serving and time.monotonic() >= end)
     return dict(status, ready=False)
 
 
-def launch(game, save, sdk, *, control_dir=None, reuse=False, private=False):
+def launch(game, save, sdk, *, control_dir=None, reuse=False, private=False, fixed=False, capacity=1):
     """Run only the empty trial. Never start Steam or manage the user's network."""
     control = ServerControl(control_dir) if control_dir is not None else None
     try:
-        result = _launch(game, save, sdk, control, reuse, private)
+        result = _launch(game, save, sdk, control, reuse, private, fixed, capacity)
     except BaseException as exc:
         if control:
             control.write("failed", {"exception": True, "winerror": getattr(exc, "winerror", None)})
@@ -419,7 +469,9 @@ def launch(game, save, sdk, *, control_dir=None, reuse=False, private=False):
     return result
 
 
-def _launch(game, save, sdk, control, reuse, private):
+def _launch(game, save, sdk, control, reuse, private, fixed=False, capacity=1):
+    if type(fixed) is not bool or type(capacity) is not int or capacity not in ((1, 4) if fixed else (1,)):
+        raise ValueError("Invalid map or capacity")
     if reuse and not control:
         raise ValueError("Reuse requires supervision")
     first = snapshot()
@@ -428,16 +480,21 @@ def _launch(game, save, sdk, control, reuse, private):
         return {"ready": False, "launched": False, "blockers": reasons}
     if not cloud_disabled(game, first, reuse=reuse):
         raise ValueError("BL2 Cloud off not confirmed in one isolated test account")
-    files, plan = lab.build(game, save, sdk, "empty")
+    profile = ("caverns4" if capacity == 4 else "caverns") if fixed else "empty"
+    files, plan = lab.build(game, save, sdk, profile)
     if (game / lab.WIN / "Plugins").exists() or (game / lab.WIN / "ddraw.dll").exists() or (game / "sdk_mods").exists():
         raise ValueError("Requires a clean stock game")
     local = lab.local_disk(Path(os.environ["LOCALAPPDATA"]))
     if not local.is_relative_to(Path.home().resolve()) or local.resolve() != local:
         raise ValueError("Expected private local storage")
+    overlay = nullcontext()
     if reuse:
         if local != Path.home() / "AppData/Local":
             raise ValueError("Unexpected lab directory")
-        trial = reuse_copy(local, files, control, profile_root(first) / "WillowGame/Logs/Launch.log")
+        original = lab.build(game, save, sdk, "empty")[0] if fixed else files
+        trial = reuse_copy(local, original, control, profile_root(first) / "WillowGame/Logs/Launch.log")
+        if fixed:
+            overlay = temporary_sensor(trial, control, original, files)
     else:
         trial = Path(tempfile.mkdtemp(prefix="bl2-empty-", dir=local))
         if control:
@@ -452,13 +509,19 @@ def _launch(game, save, sdk, control, reuse, private):
     exe = trial / lab.WIN / "Borderlands2.exe"
     if control and control.stopping():
         return {"ready": False, "launched": False, "stop_requested": True}
-    child = subprocess.Popen([str(exe), *plan["args"]], cwd=exe.parent, env=env)
+    with overlay:
+        result = supervise(exe, plan["args"], env, log, trial, final, control, game, reuse, private, fixed, capacity)
+    return dict(result, launched=True, trial=trial.name)
+
+
+def supervise(exe, args, env, log, trial, final, control, game, reuse, private, fixed, capacity):
+    child = subprocess.Popen([str(exe), *args], cwd=exe.parent, env=env)
     try:
         if control:
             control.pid = child.pid
             control.write("starting")
         result = observe(child, log, trial / "sdk_mods", final["steam_pid"], control=control, game=game,
-                         reuse=reuse, private=private)
+                         reuse=reuse, private=private, fixed=fixed, capacity=capacity)
         if control and child.poll() is not None:
             result.update(child_exited=True, exit_code=child.returncode)
     finally:
@@ -469,7 +532,7 @@ def _launch(game, save, sdk, control, reuse, private):
             child.wait(timeout=15)
     if control and not result.get("stop_requested"):
         result.update(failure_details(log, trial / "sdk_mods"))
-    return dict(result, launched=True, trial=trial.name)
+    return result
 
 
 def main():
@@ -479,6 +542,8 @@ def main():
     run = modes.add_parser("run-in-disconnected-vm", help="One disposable copy, no guest, no public network")
     lab.inputs(run)
     run.add_argument("--serve", action="store_true", help="Keep the verified offline child running under supervision")
+    run.add_argument("--caverns", action="store_true", help="Fixed Caustic Caverns, with server-side travel guards")
+    run.add_argument("--capacity", type=int, choices=(1, 4), default=1, help="Four-slot measurement only in Caverns")
     run.add_argument("--reuse-trial", action="store_true", help="Use the verified copy from the BL2Test offline trial")
     run.add_argument("--private-adapter", action="store_true", help="Require the isolated BL2Test Hyper-V adapter")
     run.add_argument("--control-dir", type=Path, help="New directory under LOCALAPPDATA for status.json and STOP")
@@ -496,7 +561,8 @@ def main():
             if args.private_adapter and not args.reuse_trial:
                 cli.error("--private-adapter requires --reuse-trial in the isolated lab")
             result = launch(args.game, args.save, args.sdk, control_dir=args.control_dir,
-                            reuse=args.reuse_trial, private=args.private_adapter)
+                            reuse=args.reuse_trial, private=args.private_adapter, fixed=args.caverns,
+                            capacity=args.capacity)
             code = 0 if result["ready"] or result.get("stop_requested") else 3
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
         message = str(error) if type(error) is ValueError else type(error).__name__
