@@ -160,6 +160,55 @@ Steam valido per il processo non assicura il login del controller. Resta da
 individuare un percorso nativo supportato senza utente locale. Il test non
 modifica gli esiti della verifica e non imposta lo stato TMS.
 
+## Verifica del login dedicato a Caustic Caverns
+
+Nel collaudo del 1° gennaio 2027, la VM ha caricato `Caverns_P` con limite 4,
+nessun giocatore locale, nessun ospite e nessuna identità in replica. I controlli
+della campagna e dei DLC sono riusciti. L'account Steam del processo risultava
+connesso. La prova non ha aperto una partita pubblica.
+
+| Controllo nativo | Risultato osservato |
+|---|---|
+| `OnlineSubsystemSteamworks.AutoLogin()` | 3 chiamate automatiche, 3 ritorni falsi |
+| `Engine.GameInfo.ProcessServerLogin()` | 3 chiamate automatiche, 3 ritorni falsi |
+| `WillowGameInfo.RegisterServer()` | 3 ritorni senza valore, nessuna conferma di pubblicazione |
+| `IsGearboxAccountSignedIn(0)` | falso |
+| `IsGearboxAccountAuthenticated(0)` | falso |
+| `IsTmsComplete()` | falso |
+
+Un ritorno falso da `ProcessServerLogin` non equivale al rifiuto di credenziali
+da parte di SHiFT. La [documentazione di GameInfo per UE3](https://wiki.beyondunreal.com/UE3%3AGameInfo_instance_functions_%28UDK%29#ProcessServerLogin)
+descrive un tentativo asincrono condizionato ai parametri di avvio. Il laboratorio
+non passa credenziali sulla riga di comando. Lo stato Steam dell'applicazione,
+il login del controller e lo stato dell'account Gearbox sono verifiche distinte.
+I valori dell'account sono stati letti prima dell'inizializzazione Spark.
+Non provano che un account sia scollegato o che la password sia errata.
+
+### Riproduzione
+
+* Nella VM isolata, `--inspect-offline --caverns-preflight` elenca le
+  dichiarazioni dei servizi in MenuMap e a destinazione. Il filtro ha restituito
+  166 firme per fase, con gli stessi nomi e senza raggiungere il limite di 384.
+  Raccoglie i tipi dei parametri e i nomi delle classi. Nessuna chiamata di login
+  viene aggiunta. L'elenco filtrato non copre le funzioni native non esposte.
+* Nella VM di prova con Steam online e le verifiche di profilo già eseguite,
+  `--spark-only --caverns-preflight --server-login` osserva le chiamate naturali
+  con hook POST. Solo se non è stato osservato alcun tentativo può chiedere
+  una volta al gioco di eseguire il proprio `ProcessServerLogin()` senza argomenti.
+  Nel collaudo il gioco aveva già tentato il login. La sonda non lo ha ripetuto.
+* I registri locali `server_event`, `server_login`, `server_account` e
+  `server_finish` distinguono gli esiti delle chiamate e lo stato di TMS.
+  `no_native_tms` termina il tentativo prima della richiesta Spark. Anche
+  con `native_tms` il profilo resta di sola verifica e non pubblica sessioni.
+
+Il login separato dei [server Steamworks](https://partner.steamgames.com/doc/sdk/api)
+non documenta un ingresso dedicato in SHiFT. Per l'implementazione standard
+di [UE3, sezione Lobbies](https://docs.unrealengine.com/udk/Three/OnlineSubsystemSteamworks.html)
+il browser dei server e la lobby Steam sono percorsi distinti. Resta da
+verificare con Gearbox se questa versione di BL2 esponga un ingresso SHiFT
+senza controller locale. Non si può dedurre un limite definitivo del gioco
+dalla sola documentazione del motore.
+
 ## Verifica senza gioco
 
 Dalla radice del ramo Windows, con Python 3.12 e Git disponibili, eseguire i test sintetici e quelli portabili.

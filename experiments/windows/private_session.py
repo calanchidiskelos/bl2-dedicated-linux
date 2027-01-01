@@ -194,6 +194,10 @@ class PrivateSession(LanSession):
         self.spark_test = None
         self.invite = None
         self.menu_seen = False
+        self.server_login = None
+        if (not create and target.lower() == "caverns_p" and
+                os.environ.get("BL2_SERVER_LOGIN") == "1"):
+            self.server_login = ServerLogin(self.sdk, self.log)
         if not create and "sp_press_trace" in globals():
             origin = time.monotonic()
             maybe(lambda: sp_press_trace(self.sdk, lambda **kw: self.log(
@@ -295,6 +299,9 @@ class PrivateSession(LanSession):
         """One comparison after DLC readiness. Never create a session in MenuMap."""
         if not self.create and "sp_tms_info" in globals() and not getattr(self, "menu_seen", False):
             self.menu_seen = True
+            if os.environ.get("BL2_SERVICE_INSPECT") == "1":
+                self.log(action="sp_services", stage="before_travel",
+                         inventory=maybe(lambda: sp_service_routes(self.sdk, world, engine)))
             self.log(action="sp_press_info", stage="before_travel", details=maybe(lambda: sp_tms_info(self.sdk)),
                      local=maybe(lambda: len(engine.GamePlayers)), tms=maybe(lambda: engine.SparkInterface.IsTmsComplete()))
         if self.create or os.environ.get("BL2_SPARK_PROBE") != "menu":
@@ -339,6 +346,9 @@ class PrivateSession(LanSession):
         self.last = now
         self.samples += 1
         if self.samples == 1 and "spark_path" in globals():
+            if not self.create and os.environ.get("BL2_SERVICE_INSPECT") == "1":
+                self.log(action="sp_services", stage="arrival",
+                         inventory=maybe(lambda: sp_service_routes(self.sdk, world, engine)))
             self.log(action="spark_path", declarations=maybe(lambda: spark_path(self.sdk, engine)))
             if not self.create and "sp_tms_info" in globals():
                 self.log(action="sp_press_info", stage="arrival", details=maybe(lambda: sp_tms_info(self.sdk)),
@@ -357,6 +367,16 @@ class PrivateSession(LanSession):
         self.empty_checks = self.empty_checks + 1 if status == "no_settings" and eligible and login is True else 0
         vacant = (status == "absent" and state == 0) or self.empty_checks >= 2
         spark_mode = os.environ.get("BL2_SPARK_PROBE")
+        if self.server_login is not None:
+            approved = False
+            try:
+                approved = self.server_login.tick(world, engine, eligible=eligible and now >= 12,
+                    vacant=vacant and current is None and _online_code(interface.CurrentGameState) == 0,
+                    login=login)
+            except Exception:
+                self.server_login.finish("inspection_error")
+            if approved is not True:
+                spark_mode = None
         if spark_mode == "menu" and not self.create and self.samples == 1:
             self.log(action="sp_arrival", health=maybe(lambda: sp_health(engine.SparkInterface)))
         if ((spark_mode == "1" and not self.create) or spark_mode == "private" or

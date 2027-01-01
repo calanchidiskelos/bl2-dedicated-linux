@@ -1,6 +1,6 @@
 # Borderlands 2 su Windows · Caustic Caverns e The Dust
 
-**Caustic Caverns** · Il dedicato senza giocatori locali ha annunciato quattro posti liberi in LAN isolata. La prova online si è fermata prima della pubblicazione su SHiFT. Il test non conferma quattro ingressi contemporanei.
+**Caustic Caverns** · Il dedicato senza giocatori locali ha annunciato quattro posti liberi in LAN isolata. La prova online si è fermata prima della pubblicazione su SHiFT. Il test non conferma quattro ingressi contemporanei. [Risultati delle chiamate native di login](SPARK.md#verifica-del-login-dedicato-a-caustic-caverns).
 
 **Prove online** — La [diagnostica Spark e SHiFT](SPARK.md) documenta il confronto con una lobby a inviti. Il dedicato arriva a The Dust senza giocatore locale. L’ingresso da GeForce NOW e la visibilità dei proiettili in quella sessione restano da verificare.
 
@@ -79,7 +79,7 @@ python -I -B -X utf8 experiments/windows/portable_tests.py
 python -I -B -X utf8 experiments/windows/run_empty.py check-host
 ```
 
-I primi due comandi hanno superato **201 test Windows e 479 test portabili** del laboratorio `diagnosi50`. La selezione portabile comprende 479 test su 492. Le 13 esclusioni esplicite in [portable_tests.py](portable_tests.py) riguardano gli identificativi Unix, gli spazi dei nomi Linux, le convenzioni POSIX e i collegamenti simbolici. Le eccezioni non modificano i test originali.
+I primi due comandi hanno superato **208 test Windows e 479 test portabili** del laboratorio `diagnosi50`. La selezione portabile comprende 479 test su 492. Le 13 esclusioni esplicite in [portable_tests.py](portable_tests.py) riguardano gli identificativi Unix, gli spazi dei nomi Linux, le convenzioni POSIX e i collegamenti simbolici. Le eccezioni non modificano i test originali.
 
 `check-host` usa Windows PowerShell e `Get-NetUDPEndpoint` in sola lettura. Il codice 2 segnala condizioni incompatibili con la prova, frequenti su un desktop normale. Il codice 1 segnala un errore, ad esempio un controllo di sistema non accessibile. Lo stato di Steam Cloud viene controllato separatamente solo quando si richiede la prova. Un esito favorevole di `check-host` non garantisce l'isolamento futuro.
 

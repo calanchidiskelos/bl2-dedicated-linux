@@ -82,6 +82,172 @@ _PRESS = "WillowGame.WillowGFxMoviePressStart"
 _CONTROLLER = "WillowGame.WillowPlayerController"
 _PATCHER = "Engine.IniLocPatcher"
 _SPARK_IMPL = "GearboxFramework.SparkInterfaceImpl"
+
+
+def sp_service_routes(sdk, world, engine):
+    """Offline inventory of compiled service declarations. Never call a login method."""
+    if (int(world.NetMode) != 1 or len(engine.GamePlayers) or world.Game.NumPlayers
+            or len(world.GRI.PRIArray) or world.Game.MaxPlayers != 4):
+        return None
+    owners = _sp_re.compile(
+        r"Spark|Leviathan|GameServer|Dedicated|ServerAuth|OnlineAuth|OnlineSubsystem|"
+        r"OnlinePlayerInterface|OnlineGameInterface|OnlineLobbyInterface|OnlineSystemInterface|"
+        r"^Willow(?:GameEngine|GameInfo|CoopGameInfo|Globals|PlayerController|GFxMoviePressStart)$|"
+        r"^(?:Engine|GameEngine|GameInfo|Controller|PlayerController|IniLocPatcher)$", _sp_re.I)
+    methods = _sp_re.compile(
+        r"Login|LogOn|LoggedIn|SignIn|SignedIn|Dedicated|GameServer|ServerAuth|Authenticate|"
+        r"AuthServer|AuthGame|InitOnline|OnlineInit|RegisterServer|StartServer|TMS|DownloadPatch|"
+        r"InitWithController|SparkInit|StartProcess|InitSpark|PatcherFile|StartOnlineGame|"
+        r"InitServer|CreateServer|RegisterHost|^GetControllerId$|^GetLocalPlayer|^IsLocal|"
+        r"^IsPrimary|^AutoLogin|^IsServer|^GetOnlineSubsystem|^GetPlayerInterface", _sp_re.I)
+    # Never export fields, argument names, values, object paths, account material
+    # or generic third-party/mod classes. File size limits apply independently.
+    omit = _sp_re.compile(r"password|ticket|secret|token|credential|uniqueid|authkey", _sp_re.I)
+    services = {}
+    for role, getter in (("engine", lambda: engine), ("game", lambda: world.Game),
+                         ("spark", lambda: engine.SparkInterface),
+                         ("subsystem", lambda: world.Game.OnlineSub),
+                         ("player_interface", lambda: world.Game.OnlineSub.PlayerInterface),
+                         ("game_interface", lambda: world.Game.GameInterface),
+                         ("auth_interface", lambda: world.Game.OnlineSub.AuthInterface),
+                         ("lobby", lambda: world.Game.OnlineSub.LobbyInterface)):
+        name = sp_read(lambda: str(getter().Class._path_name()))
+        if (name and name.partition(".")[0] in _SPARK_PACKAGE and
+                _sp_re.fullmatch(r"\w+\.\w{1,84}", name, _sp_re.ASCII) and owners.search(name.split(".")[1])):
+            services[role] = name
+    found = {}
+    truncated = False
+    for fn in sdk.find_all("Core.Function"):
+        key = sp_read(lambda: str(fn.Name))
+        if not key or not methods.search(key) or omit.search(key):
+            continue
+        route = sp_read(lambda: str(fn._path_name()))
+        if not route or not _sp_re.fullmatch(r"\w+\.\w{1,84}:\w{1,88}", route, _sp_re.ASCII):
+            continue
+        owner, _, method = route.partition(":")
+        package, _, cls = owner.partition(".")
+        if (package not in _SPARK_PACKAGE or method != key or omit.search(cls)
+                or not (owners.search(cls) or _sp_re.search(
+                    r"Dedicated|GameServer|ServerAuth|AuthServer|RegisterServer|InitServer|TMS", key, _sp_re.I))):
+            continue
+        if len(found) >= 384:
+            truncated = True
+            break
+        found[route] = dict(static=sp_read(lambda: bool(int(fn.FunctionFlags) & 0x2000)),
+                            params=sp_read(lambda: sp_params(fn)))
+    return dict(services=services, functions=found, truncated=truncated)
+
+
+class ServerLogin:
+    """Observe the native GameInfo login path. Never supply command-line credentials."""
+    process = "Engine.GameInfo:ProcessServerLogin"
+    auto = "OnlineSubsystemSteamworks.OnlineSubsystemSteamworks:AutoLogin"
+    routes = (process, auto, "Engine.GameInfo:OnLoginChange", "Engine.GameInfo:OnLoginFailed",
+              "Engine.GameInfo:RegisterServer", "WillowGame.WillowGameInfo:RegisterServer",
+              "GearboxFramework.SparkInterfaceImpl:SetTmsComplete",
+              "GearboxFramework.SparkInterfaceImpl:StartSparkInitialization")
+
+    def __init__(self, sdk, log):
+        self.log, self.counts = log, {}
+        self.requested = False
+        self.failed = False
+        self.accepted = None
+        self.since = None
+        self.previous = None
+        self.complete = False
+        self.verified = False
+        self.phase = "waiting"
+        hooks = sdk.hooks
+        kind = hooks.Type.POST
+        tag = "bl2_dedicated_login"
+        for path in self.routes:
+            if (not sp_read(lambda: hooks.add_hook(path, kind, tag, self.listener(path)))
+                    or sp_read(lambda: hooks.has_hook(path, kind, tag)) is not True):
+                self.failed = True
+        self.log(action="server_watch", registered=not self.failed)
+
+    def listener(self, path):
+        def after(_caller, _args, result, _fn):
+            # Do not keep identities, credentials, arguments or session objects.
+            count = self.counts[path] = self.counts.get(path, 0) + 1
+            value = result if type(result) is bool and path in (self.process, self.auto) else None
+            if path == self.process:
+                self.accepted = value
+            if path == "Engine.GameInfo:OnLoginFailed":
+                self.failed = True
+            if count <= 4:
+                sp_read(lambda: self.log(action="server_event", method=path, result=value, attempt=self.requested))
+        return after
+
+    @staticmethod
+    def account(spark, method):
+        # Two stock predicates for the already signed-in primary Steam slot.
+        if method not in ("IsGearboxAccountSignedIn", "IsGearboxAccountAuthenticated"):
+            return None
+        def read():
+            fn = getattr(spark, method)
+            desc = fn.func
+            if (str(desc._path_name()) != _SPARK_IMPL + ":" + method or sp_params(desc) !=
+                    [("ByteProperty", 0), ("BoolProperty", 1280)]):
+                return None
+            value = fn(0)
+            return value if type(value) is bool else None
+        return sp_read(read)
+
+    def tick(self, world, engine, *, eligible, vacant, login):
+        if self.complete:
+            return self.verified
+        game = world.Game
+        if (eligible is not True or vacant is not True or login is not True or
+                str(world._path_name()).partition(".")[0].lower() != "caverns_p" or
+                int(world.NetMode) != 1 or len(engine.GamePlayers) or game.NumPlayers or
+                game.MaxPlayers != 4 or len(world.GRI.PRIArray) or len(game.OnlineSub.Sessions)):
+            if self.since is not None:
+                self.finish("context_changed")
+            return False
+        if self.failed:
+            self.finish("login_or_watch_failed")
+            return False
+        spark = engine.SparkInterface
+        if self.since is None:
+            self.since = _sp_clock.monotonic()
+            self.phase = "observing"
+            # An automatic attempt, even if unsuccessful, must never be repeated.
+            already = bool(self.counts.get(self.process) or self.counts.get(self.auto))
+            if not already and spark.IsTmsComplete() is False and not self.counts.get(self.routes[-1]):
+                method = game.ProcessServerLogin
+                if (str(method.func._path_name()) != self.process or
+                        sp_params(method.func) != [("BoolProperty", 1280)]):
+                    self.finish("signature")
+                    return False
+                self.requested = True
+                result = sp_read(method)
+                self.accepted = result if type(result) is bool else None
+            self.log(action="server_login", auto_observed=already, requested=self.requested,
+                     accepted=self.accepted)
+            return False
+        info = dict(tms=sp_read(lambda: spark.IsTmsComplete()),
+                    signed_in=self.account(spark, "IsGearboxAccountSignedIn"),
+                    authenticated=self.account(spark, "IsGearboxAccountAuthenticated"))
+        if info != self.previous:
+            self.log(action="server_account", **info)
+            self.previous = info
+        if info["tms"] is True:
+            # This only authorizes the existing native Spark probe. It does not
+            # authorize session creation or turn a login request into success.
+            self.verified = True
+            self.finish("native_tms")
+        elif _sp_clock.monotonic() - self.since >= (45 if self.accepted is True else 15):
+            self.finish("no_native_tms")
+        return self.verified
+
+    def finish(self, phase):
+        self.phase = phase
+        self.complete = True
+        self.log(action="server_finish", phase=phase, requested=self.requested,
+                 accepted=self.accepted, passed=self.verified)
+
+
 _PRESS_ROUTES = {
     _CONTROLLER: ("DownloadPatcherFiles", "DownloadPatcherFilesComplete", "HandleDownloadPatcherFileResponse",
                   "OnDownloadedPatcherFile", "OnDownloadPatcherFilesComplete", "AddDownloadPatcherFilesCompleteDelegate",

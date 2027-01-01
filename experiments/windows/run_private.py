@@ -216,8 +216,10 @@ def isolated_check(s, steam, game_pid, pins, config_hash):
 
 def launch(control, create, *, inspect_offline=False, spark_only=False, spark_private=False, spark_menu=False,
            attended=False, title_read=False, startup_files=False, controller_files=False, menu_listener=False,
-           preflight=False):
-    if preflight and (not spark_only or title_read or startup_files or create):
+           preflight=False, server_login=False):
+    if server_login and (not preflight or not spark_only or inspect_offline or create):
+        raise ValueError("environment")
+    if preflight and (not (spark_only or inspect_offline) or title_read or startup_files or create):
         raise ValueError("environment")
     if menu_listener and not controller_files:
         raise ValueError("environment")
@@ -290,6 +292,10 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
         if control.stopping():
             return "stopped"
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("BL2_", "PYTHON"))}
+        if inspect_offline and preflight:
+            env["BL2_SERVICE_INSPECT"] = "1"
+        if server_login:
+            env["BL2_SERVER_LOGIN"] = "1"
         if spark_only:
             env["BL2_SPARK_PROBE"] = "1"
             if title_read:
@@ -327,6 +333,9 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
                 with out.open("rb") as fp:
                     records = [json.loads(line) for line in fp if line.endswith(b"\n")]
                 samples = [v for v in records if v.get("action") == "sample"]
+                if server_login and any(v.get("action") == "server_finish" and v.get("passed") is False
+                                        for v in records):
+                    return "stopped"
                 if controller_files:
                     if samples:
                         raise ValueError("unexpected travel")
@@ -375,8 +384,10 @@ if __name__ == "__main__":
     parser.add_argument("--control-dir", type=Path, required=True)
     parser.add_argument("--create-private", action="store_true")
     parser.add_argument("--caverns-preflight", action="store_true",
-                        help="Measure four-slot world and Spark only. Requires --spark-only. Never advertises.")
+                        help="Four-slot world. Use --spark-only or --inspect-offline. Never advertises.")
     parser.add_argument("--inspect-offline", action="store_true")
+    parser.add_argument("--server-login", action="store_true",
+                        help="Check native GameInfo login once in the four-slot online preflight")
     parser.add_argument("--spark-only", action="store_true")
     parser.add_argument("--spark-private", action="store_true")
     parser.add_argument("--spark-menu", action="store_true")
@@ -392,7 +403,7 @@ if __name__ == "__main__":
                        spark_private=cli.spark_private, spark_menu=cli.spark_menu, attended=cli.attended,
                        title_read=cli.title_read, startup_files=cli.startup_files,
                        controller_files=cli.controller_files, menu_listener=cli.menu_listener,
-                       preflight=cli.caverns_preflight)
+                       preflight=cli.caverns_preflight, server_login=cli.server_login)
         control.write(phase)
     except Exception as exc:
         # Never copy untrusted exception messages or paths into telemetry.

@@ -22,7 +22,119 @@ def prop(name, kind, flags=128, **extra):
                   DefaultValue=SECRET, **extra)
 
 
+class ServerLoginTests(unittest.TestCase):
+    def setUp(self):
+        self.sdk = Record(hooks=Record(Type=Record(POST=1), add_hook=Mock(return_value=True),
+                                       has_hook=Mock(return_value=True)))
+        self.rows = []
+        self.probe = sp.ServerLogin(self.sdk, lambda **kw: self.rows.append(kw))
+        self.method = Mock(return_value=False, func=declaration(sp.ServerLogin.process,
+                           [prop("ReturnValue", "BoolProperty", 128 | 1280)]))
+        game = Record(MaxPlayers=4, NumPlayers=0, ProcessServerLogin=self.method, OnlineSub=Record(Sessions=[]))
+        self.world = Record(Game=game, NetMode=1, GRI=Record(PRIArray=[]), _path_name=lambda: "Caverns_P.TheWorld")
+        self.spark = Record(IsTmsComplete=Mock(return_value=False))
+        self.engine = Record(GamePlayers=[], SparkInterface=self.spark)
+        self.clock = self.enterContext(patch.object(sp._sp_clock, "monotonic", return_value=0))
+
+    def tick(self, **kw):
+        return self.probe.tick(self.world, self.engine, **dict(dict(eligible=True, vacant=True, login=True), **kw))
+
+    def test_native_call_once_no_arguments_no_login_override(self):
+        for key in ("eligible", "vacant", "login"):
+            self.assertFalse(self.tick(**{key: False}))
+        for obj, key, value in ((self.world.Game.OnlineSub, "Sessions", [1]), (self.engine, "GamePlayers", [1]),
+                                (self.world.GRI, "PRIArray", [1]), (self.world.Game, "MaxPlayers", 1),
+                                (self.world.Game, "NumPlayers", 1), (self.world, "NetMode", 2)):
+            with patch.object(obj, key, value):
+                self.assertFalse(self.tick())
+        self.method.assert_not_called()
+        self.assertFalse(self.tick())
+        self.clock.return_value = 16
+        self.assertFalse(self.tick())
+        self.assertFalse(self.tick())
+        self.method.assert_called_once_with()
+        self.assertEqual(self.probe.phase, "no_native_tms")
+
+    def test_native_observation_and_authentication_are_separate(self):
+        for path in (self.probe.process, self.probe.auto):
+            self.probe = sp.ServerLogin(self.sdk, lambda **kw: self.rows.append(kw))
+            self.probe.listener(path)(SECRET, SECRET, True, SECRET)
+            self.assertFalse(self.tick())
+            self.assertFalse(self.tick())
+            self.method.assert_not_called()
+            self.assertNotIn(SECRET, json.dumps(self.rows))
+        self.spark.IsTmsComplete.return_value = True
+        self.assertTrue(self.tick())
+        self.assertEqual(self.probe.phase, "native_tms")
+
+    def test_missing_hook_or_login_error_refuses_request(self):
+        self.probe.listener("Engine.GameInfo:OnLoginFailed")(None, SECRET, None, None)
+        self.assertFalse(self.tick())
+        self.sdk.hooks.has_hook.return_value = False
+        self.probe = sp.ServerLogin(self.sdk, lambda **kw: self.rows.append(kw))
+        self.assertFalse(self.tick())
+        self.method.assert_not_called()
+
+    def test_signature_and_changed_context(self):
+        with patch.object(self.method, "func", declaration("Engine.GameInfo:Other")):
+            self.assertFalse(self.tick())
+        self.assertEqual(self.probe.phase, "signature")
+        self.method.assert_not_called()
+        self.probe = sp.ServerLogin(self.sdk, lambda **kw: self.rows.append(kw))
+        self.assertFalse(self.tick())
+        self.assertFalse(self.tick(login=False))
+        self.assertEqual(self.probe.phase, "context_changed")
+
+    def test_reject_other_profiles_and_invites(self):
+        with patch.object(runner, "snapshot") as online, patch.object(runner.base, "snapshot") as offline:
+            for kw in ({}, dict(preflight=True, inspect_offline=True), dict(spark_only=True),
+                       dict(preflight=True, spark_menu=True), dict(preflight=True, spark_private=True)):
+                with self.assertRaises(ValueError):
+                    runner.launch(None, False, server_login=True, **kw)
+            with patch.dict(os.environ, {"BL2_INVITE_FRIEND": SECRET}), self.assertRaises(ValueError):
+                runner.launch(None, False, server_login=True, preflight=True, spark_only=True)
+            online.assert_not_called()
+            offline.assert_not_called()
+
+
 class SparkPathTests(unittest.TestCase):
+    def test_service_declarations_only_for_empty_four_slot_dedicated(self):
+        desc = declaration("OnlineSubsystemSteamworks.OnlineSubsystemSteamworks:GetLoginStatus",
+                           [prop(SECRET, "ByteProperty")])
+        desc.FunctionFlags = 0
+        server = declaration("GearboxFramework.GameServerService:InitServer")
+        others = [declaration(name) for name in (
+            "UserMods.OnlineSubsystem:GameServerLogin", "Engine.Profile:Login",
+            "Engine.OnlineAuthInterface:GetServerAuthTicket", "WillowGame.SparkService:LoginWithToken",
+            "WillowGame.WillowPlayerController:GetLoginStatus/" + SECRET)]
+        sdk = Record(find_all=Mock(return_value=[desc, server, *others]))
+        sub = Record(Class=Record(_path_name=lambda: "OnlineSubsystemSteamworks.OnlineSubsystemSteamworks"),
+                     GetLoginStatus=Mock(), Name=SECRET)
+        game = Record(OnlineSub=sub, MaxPlayers=4, NumPlayers=0)
+        world = Record(NetMode=1, GRI=Record(PRIArray=[]), Game=game)
+        engine = Record(GamePlayers=[])
+        for obj, key, value in ((world, "NetMode", 2), (game, "NumPlayers", 1), (game, "MaxPlayers", 1),
+                                (engine, "GamePlayers", [1]), (world.GRI, "PRIArray", [1])):
+            with patch.object(obj, key, value):
+                self.assertIsNone(sp.sp_service_routes(sdk, world, engine))
+        sdk.find_all.assert_not_called()
+        data = sp.sp_service_routes(sdk, world, engine)
+        self.assertEqual(set(data["functions"]), {server._path_name(), desc._path_name()})
+        self.assertFalse(data["truncated"])
+        self.assertFalse(data["functions"][desc._path_name()]["static"])
+        self.assertEqual(set(data["services"]), {"subsystem"})
+        self.assertNotIn(SECRET, json.dumps(data))
+        sub.GetLoginStatus.assert_not_called()
+
+    def test_inventory_cannot_be_combined_with_login_or_session_creation(self):
+        with patch.object(runner.base, "snapshot") as offline, patch.object(runner, "snapshot") as online:
+            for kwargs in (dict(create=True), dict(create=False, spark_only=True),
+                           dict(create=False, spark_private=True), dict(create=False, spark_menu=True)):
+                with self.assertRaises(ValueError):
+                    runner.launch(None, preflight=True, inspect_offline=True, **kwargs)
+            offline.assert_not_called()
+            online.assert_not_called()
+
     def test_select_static_declarations_and_exclude_unrelated_user_classes(self):
         path = "WillowGame.LobbyGFxMovie:OnSparkInitialized"
         fn = declaration(path, [prop(SECRET, "BoolProperty"), prop(SECRET, "StrProperty", 0)])
