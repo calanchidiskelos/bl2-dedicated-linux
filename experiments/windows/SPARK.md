@@ -300,6 +300,60 @@ nativa è un’ipotesi da approfondire. La notifica osservata non identifica la
 funzione nativa responsabile della rimozione. Il laboratorio non reinserisce
 gli utenti e non cambia gli esiti delle verifiche.
 
+### Chiusura del viewport sul dedicato
+
+Il motore scollega il componente anche con l’elenco utenti vuoto.
+Il confronto ha usato cinque processi dedicati distinti nella VM isolata,
+con Steam offline e senza client grafico. In MenuMap il supervisore ha
+impedito il viaggio. A Caustic Caverns la prova inizia dopo il caricamento
+della mappa.
+
+Per ripetere una riga, aggiungere le opzioni indicate a
+`--inspect-offline --caverns-preflight --local-user --bind-view`.
+Con `--view-only` la sonda collega il componente senza chiamare
+`CreatePlayer` e osserva fino al distacco o al primo campione dopo dieci secondi.
+Le cifre indicano millisecondi dall’avvio della singola osservazione, incluso il costo della sonda.
+L’ultima colonna è la prima lettura senza collegamento, quindi indica
+un limite superiore per l’istante del distacco.
+
+| Mappa | Opzioni aggiuntive | Collegato | ViewportClosed | NotifyPlayerRemoved | Scollegato |
+|---|---|---:|---:|---:|---:|
+| MenuMap | `--local-menu --view-only` | 3,033 | — | — | 881,346 |
+| MenuMap | `--local-menu` | 3,139 | 44,681 | 45,497 | 919,980 |
+| Caverns_P | `--view-only` | 3,064 | — | — | 781,229 |
+| Caverns_P | nessuna | 3,341 | 53,902 | 54,666 | 255,709 |
+| Caverns_P | `--initial-local` | 4,022 | 77,287 | 78,130 | 245,456 |
+
+Quando è presente l’utente, il primo evento di chiusura osservato è
+`Engine.LocalPlayer:ViewportClosed` sullo stesso oggetto restituito dal gioco.
+Durante la chiamata arriva `Engine.GameViewportClient:NotifyPlayerRemoved`
+sul componente di prova. All’uscita da `ViewportClosed` esiste ancora
+un utente in `GamePlayers` e il componente è ancora collegato. Al primo
+timer successivo entrambi i riferimenti sono assenti. L’oggetto utente
+esiste ancora, senza controller, personaggio o identità replicata.
+Le notifiche sono state osservate senza modificarne l’esito.
+
+In tutte le prove `Engine.Client` era vuoto e il conteggio delle istanze
+di `Engine.Client` escluse quelle predefinite era zero. Nessuna chiamata
+naturale a `Init`, `PostRender` o `GetViewportSize` è apparsa nella finestra
+osservata. Le dichiarazioni di `Viewport` e `ViewportFrame` indicano due
+strutture `Pointer`. La sonda le registra come sconosciute e non ne legge
+il contenuto. Fra le otto funzioni pertinenti rilevate nelle classi
+esaminate manca una funzione esplicita per creare una superficie senza
+finestra. Nel [riferimento UDK](https://www.bad-day.se/uncodex/udk2011-03beta2/Source_engine/gameviewportclient.html)
+`Init` configura console e interfaccia e chiama `CreateInitialPlayer`.
+La prova ha usato direttamente quest’ultima funzione con il controllo
+sulla creazione di attori.
+
+Nei cinque processi la sonda ha registrato 73 eventi senza errori di
+lettura segnalati da `local_coverage` e senza raggiungere il limite di eventi.
+Il distacco si riproduce prima del viaggio, in assenza di utenti e senza
+richieste a SHiFT. La traccia identifica la sequenza di chiusura, ma la
+decisione nativa che la avvia resta da individuare. Per proseguire serve
+verificare se il gioco supporti un utente di servizio indipendente dal
+viewport o un viewport nativo senza finestra in modalità dedicata.
+La prova non abilita annunci pubblici, inviti o sessioni online.
+
 ### Ripetere le verifiche nel laboratorio
 
 Aggiungere le opzioni a `run_private.py` con una nuova cartella di controllo
@@ -312,7 +366,8 @@ e le verifiche di isolamento o di profilo online già previste dal supervisore.
 | `--spark-only --caverns-preflight --local-user --local-menu` | Eseguire la prova solo in MenuMap, con viaggio bloccato. |
 
 I risultati sono negli eventi `local_step`, `local_registered`, `local_edge`,
-`local_check`, `local_pair`, `local_initial` e `local_finish`. Le varianti con
+`local_check`, `local_pair`, `local_initial`, `local_view_api`, `local_view_only`,
+`local_coverage` e `local_finish`. Le varianti con
 protezione degli oggetti, associazione del controller, collegamento al
 viewport o scelta automatica sono escluse dal percorso online. Il profilo
 non usa credenziali sulla riga di comando, non

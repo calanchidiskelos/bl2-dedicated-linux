@@ -206,6 +206,7 @@ class PrivateSession(LanSession):
             self.local_trial = trial_type(self.sdk, self.log)
             self.local_trial.retain = os.environ.get("BL2_LOCAL_RETAIN") == "1"
             self.local_trial.bind_view = os.environ.get("BL2_LOCAL_VIEW") == "1"
+            self.local_trial.view_only = os.environ.get("BL2_VIEW_ONLY") == "1"
             self.local_trial.initial = os.environ.get("BL2_INITIAL_PLAYER") == "1"
         if (not create and target.lower() == "caverns_p" and
                 os.environ.get("BL2_SERVER_LOGIN") == "1"):
@@ -370,6 +371,8 @@ class PrivateSession(LanSession):
         if trial is None or not trial.sent or trial.done or trial.started is None:
             return
         try:
+            if trial.view_only:
+                return trial.poll_view(world, engine)
             trial.trace.mark("before_session", force=True)
             sub = world.Game.OnlineSub
             api = world.Game.GameInterface or sub.GameInterface

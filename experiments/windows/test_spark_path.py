@@ -61,6 +61,11 @@ class LocalUserTests(unittest.TestCase):
         self.trial.start(self.world, self.engine)
         signal = bound["Engine.GameInfo:Tick", 0, "bl2_lifetime_pre"]
         self.assertIsNone(signal(self.world, SECRET, SECRET, None))
+        for phase in ("pre", "post"):
+            closed = bound["Engine.LocalPlayer:ViewportClosed", int(phase == "post"), "bl2_lifetime_" + phase]
+            self.assertIsNone(closed(self.user, SECRET, SECRET, None))
+            self.assertTrue(self.rows[-1]["same_user"])
+            self.assertEqual(self.rows[-1]["registered"], 1)
         for base in ("Engine.GameViewportClient", "WillowGame.WillowGameViewportClient"):
             remove = bound[base + ":RemovePlayer", 0, "bl2_lifetime_pre"]
             self.assertIsNone(remove(object(), SECRET, SECRET, None))
@@ -72,8 +77,25 @@ class LocalUserTests(unittest.TestCase):
         self.trial.next = 0
         self.trial.poll(self.world, self.engine, False, True)
         self.assertEqual(self.rows[-1]["result"], "user_detached")
-        self.assertEqual(self.rows[-2]["details"]["players"], 1)
+        checks = [r for r in self.rows if r["action"] == "local_check"]
+        self.assertEqual(checks[-1]["details"]["players"], 1)
+        self.assertEqual(self.rows[-2], dict(action="local_coverage", failed=0, capped=False))
         self.assertEqual(bound, {})
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+    def test_view_control_without_player_ends_on_engine_detachment(self):
+        self.view.bDisableWorldRendering = False
+        self.trial.bind_view = self.trial.view_only = True
+        with patch.dict(os.environ, {"BL2_SERVICE_INSPECT": "1"}):
+            self.trial.start(self.world, self.engine)
+        self.assertIs(self.engine.GameViewport, self.view)
+        self.assertTrue(self.view.bDisableWorldRendering)
+        self.engine.GameViewport = None
+        observer = Record(local_trial=self.trial)
+        private_session.PrivateSession.observe_local_user(observer, self.world, self.engine)
+        self.assertEqual(self.rows[-1]["result"], "view_detached")
+        self.assertFalse(self.engine.GamePlayers)
+        self.view.CreatePlayer.assert_not_called()
         self.assertNotIn(SECRET, json.dumps(self.rows))
 
     def test_disposable_lifetime_flag_does_not_restore_registration(self):
@@ -177,6 +199,79 @@ class LocalUserTests(unittest.TestCase):
             self.sdk.construct_object.assert_called_once()
             self.assertEqual(self.rows[-1]["result"], "context")
 
+    def test_view_control_menu_stability_checks_do_not_create_a_player(self):
+        trial = sp.MenuUserTrial(self.sdk, self.trial.log)
+        trial.bind_view = trial.view_only = True
+        self.view.bDisableWorldRendering = False
+        self.world._path_name = lambda: "MenuMap.TheWorld"
+        with patch.dict(os.environ, {"BL2_SERVICE_INSPECT": "1"}):
+            trial.start(self.world, self.engine)
+        trial.poll_view(self.world, self.engine)
+        self.assertFalse(trial.done)
+        trial.started -= 11
+        trial.poll_view(self.world, self.engine)
+        self.assertEqual(self.rows[-1]["result"], "view_stable")
+        self.view.CreatePlayer.assert_not_called()
+
+    def test_bound_menu_user_has_no_actor_and_cannot_travel(self):
+        trial = sp.MenuUserTrial(self.sdk, self.trial.log)
+        trial.bind_view = True
+        self.view.bDisableWorldRendering = False
+        self.world._path_name = lambda: "MenuMap.TheWorld"
+        self.world.Game.GameInterface = Record(CurrentGameState=0)
+        observer = Record(local_trial=trial)
+        with patch.dict(os.environ, {"BL2_LOCAL_MENU": "1", "BL2_SERVICE_INSPECT": "1"}, clear=True), patch.object(
+                private_session, "_private_session_state", return_value=("no_settings", None, None)):
+            for _ in range(2):
+                self.assertFalse(private_session.PrivateSession.release_menu(observer, self.world, self.engine))
+        self.view.CreatePlayer.assert_called_once_with(0, "", False)
+        self.assertIsNone(self.user.Actor)
+        self.assertIsNone(trial.spark_test)
+        self.assertEqual(self.engine.GamePlayers, [self.user])
+        self.assertIs(self.engine.GameViewport, self.view)
+
+    def test_view_control_must_stop_if_component_is_replaced(self):
+        self.view.bDisableWorldRendering = False
+        self.trial.bind_view = self.trial.view_only = True
+        with patch.dict(os.environ, {"BL2_SERVICE_INSPECT": "1"}):
+            self.trial.start(self.world, self.engine)
+        other = self.engine.GameViewport = object()
+        self.trial.poll_view(self.world, self.engine)
+        self.assertIs(self.engine.GameViewport, other)
+        self.assertEqual(self.rows[-1]["result"], "view_context_changed")
+        self.view.CreatePlayer.assert_not_called()
+
+    def test_view_control_rejects_pair_and_online_modes(self):
+        with patch.object(runner, "snapshot") as online, patch.object(runner.base, "snapshot") as offline:
+            for kwargs in (dict(spark_only=True, bind_view=True), dict(inspect_offline=True),
+                           dict(inspect_offline=True, bind_view=True, pair_local=True, local_menu=True)):
+                with self.assertRaises(ValueError):
+                    runner.launch(None, False, local_user=True, preflight=True, view_only=True, **kwargs)
+            offline.assert_not_called()
+            online.assert_not_called()
+
+    def test_view_api_does_not_read_native_structs_or_call_renderer(self):
+        field = prop("Viewport", "StructProperty", Struct=Record(Name="Pointer"))
+        raw = Mock(return_value=SECRET)
+        view = Record(Class=Record(_find_prop=lambda _: field), _get_field=raw)
+        client = prop("Client", "ObjectProperty")
+        console = prop("ConsoleClass", "ClassProperty")
+        engine = Record(Class=Record(_find_prop=lambda name: console if name == "ConsoleClass" else client),
+                        _get_field=lambda p: SECRET if p == console else None)
+        render = declaration("Engine.GameViewportClient:PostRender")
+        def find_all(kind, exact=True):
+            if kind == "Core.Function":
+                return [render, declaration("UserMods.Client:CreateWindow"), declaration("Engine.Client:Other")]
+            return [Record(Name="Default__Client")]
+        api = sp.sp_view_api(Record(find_all=find_all), engine, view)
+        self.assertEqual(api["view"]["Viewport"], dict(kind="StructProperty", struct="Pointer", present=None))
+        self.assertFalse(api["engine"]["Client"]["present"])
+        self.assertTrue(api["engine"]["ConsoleClass"]["present"])
+        self.assertEqual(api["clients"], 0)
+        self.assertEqual(list(api["functions"]), [render._path_name()])
+        raw.assert_not_called()
+        self.assertNotIn(SECRET, json.dumps(api))
+
     def test_view_cannot_be_bound_online_or_combined_with_retention(self):
         with patch.object(runner, "snapshot") as online, patch.object(runner.base, "snapshot") as offline:
             for kwargs in (dict(spark_only=True), dict(inspect_offline=True, retain_local=True)):
@@ -227,6 +322,24 @@ class LocalUserTests(unittest.TestCase):
         self.initial_call(False)
         self.assertFalse(self.trial.done)
         self.view.CreatePlayer.assert_called_once_with(0, "", False)
+
+    def test_initial_user_can_use_bound_component_without_actor(self):
+        self.trial.bind_view = True
+        self.view.bDisableWorldRendering = False
+        self.initial_call(False)
+        self.assertIs(self.engine.GameViewport, self.view)
+        self.assertIsNone(self.user.Actor)
+        self.view.CreatePlayer.assert_called_once_with(0, "", False)
+
+    def test_initial_user_never_runs_in_empty_view_control(self):
+        self.trial.bind_view = self.trial.view_only = self.trial.initial = True
+        with patch.dict(os.environ, {"BL2_SERVICE_INSPECT": "1"}):
+            self.trial.start(self.world, self.engine)
+        self.sdk.construct_object.assert_not_called()
+        self.assertEqual(self.rows[-1]["result"], "context")
+        with self.assertRaises(ValueError):
+            runner.launch(None, False, local_user=True, preflight=True, view_only=True,
+                          bind_view=True, initial_local=True, inspect_offline=True)
 
     def test_initial_call_rejects_spawn_request(self):
         self.initial_call(True)

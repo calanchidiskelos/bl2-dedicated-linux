@@ -165,10 +165,51 @@ def sp_service_routes(sdk, world, engine):
                 local_context=_sp_local_context(sdk, engine))
 
 
+def sp_view_fields(owner, names):
+    """Only reflected field declarations. Opaque native structs stay unknown."""
+    out = {}
+    for name in names:
+        prop = sp_read(lambda: owner.Class._find_prop(name))
+        kind = sp_read(lambda: sp_label(prop.Class.Name))
+        item = dict(kind=kind, present=None)
+        if kind == "StructProperty":
+            item["struct"] = sp_read(lambda: sp_label(prop.Struct.Name))
+        if kind in ("ObjectProperty", "ClassProperty") and name not in ("Viewport", "ViewportFrame"):
+            item["present"] = sp_read(lambda: owner._get_field(prop) is not None)
+        out[name] = item
+    return out
+
+
+def sp_view_api(sdk, engine, view):
+    """Inventory of engine entry points. Never call renderer or UI methods."""
+    functions = {}
+    for fn in sdk.find_all("Core.Function"):
+        key = sp_read(lambda: str(fn.Name))
+        if not key or not _sp_re.search(
+                r"Viewport|Headless|Offscreen|CreateWindow|^Init$|^PostRender$|^Detach$|^RenderFrame$", key, _sp_re.I):
+            continue
+        route = sp_read(lambda: str(fn._path_name()))
+        if (not route or not _sp_re.fullmatch(
+                r"(?:Engine|WinDrv|WillowGame|GearboxFramework)\.(?:Engine|GameEngine|WillowGameEngine|"
+                r"Client|WindowsClient|WillowClient|(?:Willow)?GameViewportClient|(?:Willow)?LocalPlayer)"
+                r":[A-Za-z][A-Za-z0-9_]{0,80}", route) or route.partition(":")[2] != key):
+            continue
+        if len(functions) == 96:
+            break
+        functions[route] = sp_read(lambda: sp_params(fn))
+    return dict(functions=functions, capped=len(functions) >= 96,
+                engine=sp_view_fields(engine, ("Client", "GameViewport", "ConsoleClass")),
+                view=sp_view_fields(view, ("Viewport", "ViewportFrame", "ViewportConsole", "UIController",
+                                           "UIControllerClass")),
+                clients=sp_read(lambda: sum(1 for obj in sdk.find_all("Engine.Client", exact=False)
+                                            if not str(obj.Name).startswith("Default__"))))
+
+
 class LocalLifetime:
     """Short read-only trace independent of the rate-limited server samples."""
     events = ("AddLocalPlayer", "NotifyPlayerAdded", "RemovePlayer",
-              "RemoveLocalPlayer", "NotifyPlayerRemoved", "LayoutPlayers", "Detach")
+              "RemoveLocalPlayer", "NotifyPlayerRemoved", "LayoutPlayers", "Detach",
+              "Init", "PostRender", "GetViewportSize", "NotifyGameSessionEnded")
     signals = ("Engine.GameInfo:Tick", "WillowGame.WillowGameInfo:Tick",
                "WillowGame.WillowCoopGameInfo:Tick", "Engine.GameInfo:Timer",
                "Engine.Actor:Timer", "Engine.Actor:Tick")
@@ -182,15 +223,20 @@ class LocalLifetime:
         self.count = 0
         self.busy = False
         self.first_tick = True
+        self.failures = 0
 
     def mark(self, where, *, force=False, receiver=None):
         if self.busy or self.owner.done or self.count >= 36:
             return
         self.busy = True
         try:
+            stamp = _sp_clock.monotonic()
             user, view = self.owner.user, self.owner.view
             current = self.engine.GamePlayers
             fields = dict(registered=len(current), attached=self.engine.GameViewport is not None,
+                          same_binding=self.engine.GameViewport == view,
+                          platform_client=sp_read(lambda: self.engine.Client is not None),
+                          no_render=sp_read(lambda: view.bDisableWorldRendering is True),
                           matching=sp_read(lambda: len(current) == 1 and current[0] == user) if user is not None else None,
                           linked=sp_read(lambda: user.ViewportClient == view),
                           actor=sp_read(lambda: user.Actor is not None),
@@ -199,11 +245,13 @@ class LocalLifetime:
                 self.count += 1
                 self.last = fields
                 self.owner.log(action="local_edge", at=where,
-                               ms=round((_sp_clock.monotonic() - self.origin) * 1000, 3),
+                               ms=round((stamp - self.origin) * 1000, 3),
                                game_ms=sp_read(lambda: round((self.world.TimeSeconds - self.game_origin) * 1000, 2)),
-                               same_view=receiver == view if receiver is not None else None, **fields)
+                               same_view=receiver == view if receiver is not None else None,
+                               same_user=receiver == user if receiver is not None and user is not None else None,
+                               **fields)
         except Exception:
-            pass
+            self.failures += 1
         finally:
             self.busy = False
 
@@ -215,7 +263,7 @@ class LocalLifetime:
 
         def observe(obj, _args, _ret, _fn):
             if signal:
-                if self.owner.user is not None and _sp_clock.monotonic() < self.origin + 4:
+                if self.owner.started is not None and _sp_clock.monotonic() < self.origin + 4:
                     self.mark(phase + "/" + route, force=self.first_tick)
                     self.first_tick = False
             else:
@@ -228,6 +276,8 @@ class LocalLifetime:
     def install(self):
         for route in self.signals:
             sp_read(lambda: self.watch(route, False, True))
+        for post in (False, True):
+            sp_read(lambda: self.watch("Engine.LocalPlayer:ViewportClosed", post, False))
         for cls in ("Engine.GameViewportClient", self.owner.viewport_type):
             for name in self.events:
                 for post in (False, True):
@@ -259,12 +309,14 @@ class LocalUserTrial:
         self.bind_view = False
         self.initial = False
         self.bound_view = None
+        self.view_only = False
 
     def finish(self, result):
         if not self.done:
             self.done = True
             if self.trace is not None:
                 self.trace.close()
+                self.log(action="local_coverage", failed=self.trace.failures, capped=self.trace.count >= 36)
             self.log(action="local_finish", result=result)
 
     def empty(self, world, engine):
@@ -296,14 +348,16 @@ class LocalUserTrial:
         self.sent = True
         stage = "context"
         try:
-            if self.initial and (online or self.target_map != "caverns_p" or self.retain or self.bind_view
+            if self.initial and (online or self.target_map != "caverns_p" or self.retain or self.view_only
                                  or _sp_os.environ.get("BL2_SERVICE_INSPECT") != "1"):
                 return self.finish(stage)
             if not self.allowed(online):
                 return self.finish("context")
+            if self.view_only and (not self.bind_view or isinstance(self, MenuPairTrial)):
+                return self.finish(stage)
             if (self.retain or self.bind_view) and (online or _sp_os.environ.get("BL2_SERVICE_INSPECT") != "1"
                     or self.retain and (self.target_map != "caverns_p" or self.bind_view)
-                    or self.bind_view and self.target_map != "caverns_p" and not isinstance(self, MenuPairTrial)):
+                    or self.bind_view and self.target_map not in ("caverns_p", "menumap")):
                 return self.finish("context")
             if (not self.empty(world, engine) or len(engine.GamePlayers)
                     or engine.LocalPlayerClass is None):
@@ -335,6 +389,8 @@ class LocalUserTrial:
                     or not self.empty(world, engine) or len(engine.GamePlayers)):
                 return self.finish(stage)
             stage = "create"
+            if self.bind_view:
+                self.log(action="local_view_api", inventory=sp_read(lambda: sp_view_api(self.sdk, engine, self.view)))
             self.trace = LocalLifetime(self, engine, world)
             self.log(action="local_step", stage=stage, watchers=self.trace.install(), retain=self.retain)
             if self.bind_view:
@@ -347,10 +403,16 @@ class LocalUserTrial:
                 if self.view.bDisableWorldRendering is not True:
                     return self.finish(stage)
                 self.log(action="local_step", stage=stage)
+                self.trace.mark("before_binding", force=True)
                 engine.GameViewport = self.view
                 self.bound_view = self.view
+                self.trace.mark("bound", force=True)
                 if not self.empty(world, engine) or len(engine.GamePlayers):
                     return self.finish(stage)
+                if self.view_only:
+                    self.started = _sp_clock.monotonic()
+                    self.log(action="local_view_only")
+                    return
                 stage = "create"
             self.trace.mark("before_create")
             if self.initial:
@@ -420,6 +482,17 @@ class LocalUserTrial:
 
     def prepare(self, world, engine):
         return True
+
+    def poll_view(self, world, engine):
+        if not self.view_only or self.done or self.started is None:
+            return
+        self.trace.mark("view_timer", force=True)
+        if engine.GameViewport is None:
+            return self.finish("view_detached")
+        if not self.empty(world, engine) or len(engine.GamePlayers) or self.view.bDisableWorldRendering is not True:
+            return self.finish("view_context_changed")
+        if _sp_clock.monotonic() - self.started >= 10:
+            self.finish("view_stable")
 
     def poll(self, world, engine, login, vacant):
         test = self.spark_test

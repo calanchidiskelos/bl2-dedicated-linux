@@ -217,16 +217,18 @@ def isolated_check(s, steam, game_pid, pins, config_hash):
 def launch(control, create, *, inspect_offline=False, spark_only=False, spark_private=False, spark_menu=False,
            attended=False, title_read=False, startup_files=False, controller_files=False, menu_listener=False,
            preflight=False, server_login=False, local_user=False, local_menu=False, retain_local=False,
-           pair_local=False, bind_view=False, initial_local=False):
-    if initial_local and (not inspect_offline or not local_user or local_menu or retain_local or bind_view):
+           pair_local=False, bind_view=False, initial_local=False, view_only=False):
+    if view_only and (not bind_view or not inspect_offline or pair_local):
         raise ValueError("environment")
-    if bind_view and (not inspect_offline or not local_user or local_menu != pair_local or retain_local):
+    if initial_local and (not inspect_offline or not local_user or local_menu or retain_local or view_only):
+        raise ValueError("environment")
+    if bind_view and (not inspect_offline or not local_user or retain_local):
         raise ValueError("environment")
     if pair_local and (not inspect_offline or not local_menu or not local_user or retain_local):
         raise ValueError("environment")
     if retain_local and (not local_user or not inspect_offline or local_menu):
         raise ValueError("environment")
-    if local_menu and (not local_user or not (spark_only or pair_local)):
+    if local_menu and (not local_user or not (spark_only or pair_local or bind_view)):
         raise ValueError("environment")
     if local_user and (inspect_offline == spark_only or not preflight or server_login or create
                        or spark_private or spark_menu or title_read or startup_files or controller_files):
@@ -314,6 +316,8 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
                 env["BL2_INITIAL_PLAYER"] = "1"
             if bind_view:
                 env["BL2_LOCAL_VIEW"] = "1"
+                if view_only:
+                    env["BL2_VIEW_ONLY"] = "1"
             if retain_local:
                 env["BL2_LOCAL_RETAIN"] = "1"
             if local_menu:
@@ -426,6 +430,8 @@ if __name__ == "__main__":
                         help="Offline MenuMap only. Pair an unpossessed controller and verify for ten seconds.")
     parser.add_argument("--bind-view", action="store_true",
                         help="Offline only. Associate the engine-owned non-rendering viewport client.")
+    parser.add_argument("--view-only", action="store_true",
+                        help="Offline with --bind-view. Observe attachment without ever creating a player.")
     parser.add_argument("--initial-local", action="store_true",
                         help="Offline only. Ask the engine to select the initial player without an actor.")
     parser.add_argument("--server-login", action="store_true",
@@ -447,7 +453,7 @@ if __name__ == "__main__":
                        controller_files=cli.controller_files, menu_listener=cli.menu_listener,
                        preflight=cli.caverns_preflight, server_login=cli.server_login, local_user=cli.local_user,
                        local_menu=cli.local_menu, retain_local=cli.retain_local, pair_local=cli.pair_local,
-                       bind_view=cli.bind_view, initial_local=cli.initial_local)
+                       bind_view=cli.bind_view, initial_local=cli.initial_local, view_only=cli.view_only)
         control.write(phase)
     except Exception as exc:
         # Never copy untrusted exception messages or paths into telemetry.
