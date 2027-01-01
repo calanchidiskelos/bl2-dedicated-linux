@@ -165,6 +165,81 @@ def sp_service_routes(sdk, world, engine):
                 local_context=_sp_local_context(sdk, engine))
 
 
+class LocalLifetime:
+    """Short read-only trace independent of the rate-limited server samples."""
+    events = ("AddLocalPlayer", "NotifyPlayerAdded", "RemovePlayer",
+              "RemoveLocalPlayer", "NotifyPlayerRemoved", "LayoutPlayers", "Detach")
+    signals = ("Engine.GameInfo:Tick", "WillowGame.WillowGameInfo:Tick",
+               "WillowGame.WillowCoopGameInfo:Tick", "Engine.GameInfo:Timer",
+               "Engine.Actor:Timer", "Engine.Actor:Tick")
+
+    def __init__(self, owner, engine, world):
+        self.owner, self.engine, self.world = owner, engine, world
+        self.origin = _sp_clock.monotonic()
+        self.game_origin = sp_read(lambda: float(world.TimeSeconds))
+        self.bound = []
+        self.last = None
+        self.count = 0
+        self.busy = False
+        self.first_tick = True
+
+    def mark(self, where, *, force=False, receiver=None):
+        if self.busy or self.owner.done or self.count >= 36:
+            return
+        self.busy = True
+        try:
+            user, view = self.owner.user, self.owner.view
+            current = self.engine.GamePlayers
+            fields = dict(registered=len(current), attached=self.engine.GameViewport is not None,
+                          matching=sp_read(lambda: len(current) == 1 and current[0] == user) if user is not None else None,
+                          linked=sp_read(lambda: user.ViewportClient == view),
+                          actor=sp_read(lambda: user.Actor is not None),
+                          roster=sp_read(lambda: len(self.world.GRI.PRIArray)))
+            if force or fields != self.last:
+                self.count += 1
+                self.last = fields
+                self.owner.log(action="local_edge", at=where,
+                               ms=round((_sp_clock.monotonic() - self.origin) * 1000, 3),
+                               game_ms=sp_read(lambda: round((self.world.TimeSeconds - self.game_origin) * 1000, 2)),
+                               same_view=receiver == view if receiver is not None else None, **fields)
+        except Exception:
+            pass
+        finally:
+            self.busy = False
+
+    def watch(self, route, post, signal):
+        hooks = self.owner.sdk.hooks
+        phase = "post" if post else "pre"
+        kind = hooks.Type.POST if post else hooks.Type.PRE
+        label = "bl2_lifetime_" + phase
+
+        def observe(obj, _args, _ret, _fn):
+            if signal:
+                if self.owner.user is not None and _sp_clock.monotonic() < self.origin + 4:
+                    self.mark(phase + "/" + route, force=self.first_tick)
+                    self.first_tick = False
+            else:
+                self.mark(phase + "/" + route, force=True, receiver=obj)
+
+        hooks.add_hook(route, kind, label, observe)
+        if hooks.has_hook(route, kind, label) is True:
+            self.bound.append((route, kind, label))
+
+    def install(self):
+        for route in self.signals:
+            sp_read(lambda: self.watch(route, False, True))
+        for cls in ("Engine.GameViewportClient", self.owner.viewport_type):
+            for name in self.events:
+                for post in (False, True):
+                    sp_read(lambda: self.watch(cls + ":" + name, post, False))
+        return sorted({route for route, _, _ in self.bound})
+
+    def close(self):
+        for args in self.bound:
+            sp_read(lambda: self.owner.sdk.hooks.remove_hook(*args))
+        self.bound.clear()
+
+
 class LocalUserTrial:
     """One headless CreatePlayer request. A disposable process owns its lifetime."""
     viewport_type = "WillowGame.WillowGameViewportClient"
@@ -179,16 +254,22 @@ class LocalUserTrial:
         self.next = 0
         self.samples = 0
         self.started = None
+        self.trace = None
+        self.retain = False
+        self.bind_view = False
+        self.initial = False
+        self.bound_view = None
 
     def finish(self, result):
         if not self.done:
             self.done = True
+            if self.trace is not None:
+                self.trace.close()
             self.log(action="local_finish", result=result)
 
-    @classmethod
-    def empty(cls, world, engine):
-        return (int(world.NetMode) == 1 and str(world._path_name()).split(".")[0].lower() == cls.target_map
-                and engine.GameViewport is None and not world.bStartup and world.bBegunPlay
+    def empty(self, world, engine):
+        return (int(world.NetMode) == 1 and str(world._path_name()).split(".")[0].lower() == self.target_map
+                and engine.GameViewport == self.bound_view and not world.bStartup and world.bBegunPlay
                 and not len(world.PreparingLevelNames) and world.Game.MaxPlayers == 4
                 and world.Game.NumPlayers == 0 and not len(world.GRI.PRIArray)
                 and len(world.Game.OnlineSub.Sessions) == 0)
@@ -209,31 +290,21 @@ class LocalUserTrial:
                 and self.user.Actor is None and self.user.ViewportClient == self.view
                 and self.user.ControllerId == 0)
 
-    def watch_removal(self):
-        hooks = self.sdk.hooks
-        def observer(key):
-            def callback(obj, _args, _ret, _fn):
-                if not self.done and obj == self.view:
-                    sp_read(lambda: self.log(action="local_removal", method=key))
-            return callback
-        active = []
-        for name in ("RemovePlayer", "RemoveLocalPlayer"):
-            fn = getattr(self.view, name).func
-            route = str(fn._path_name())
-            if route not in (self.viewport_type + ":" + name, "Engine.GameViewportClient:" + name):
-                continue
-            label = "bl2_local_" + name
-            hooks.add_hook(route, hooks.Type.PRE, label, observer(name))
-            if hooks.has_hook(route, hooks.Type.PRE, label) is True:
-                active.append(name)
-        return active
-
     def start(self, world, engine, *, online=False):
         if self.sent:
             return
         self.sent = True
         stage = "context"
         try:
+            if self.initial and (online or self.target_map != "caverns_p" or self.retain or self.bind_view
+                                 or _sp_os.environ.get("BL2_SERVICE_INSPECT") != "1"):
+                return self.finish(stage)
+            if not self.allowed(online):
+                return self.finish("context")
+            if (self.retain or self.bind_view) and (online or _sp_os.environ.get("BL2_SERVICE_INSPECT") != "1"
+                    or self.retain and (self.target_map != "caverns_p" or self.bind_view)
+                    or self.bind_view and self.target_map != "caverns_p" and not isinstance(self, MenuPairTrial)):
+                return self.finish("context")
             if (not self.empty(world, engine) or len(engine.GamePlayers)
                     or engine.LocalPlayerClass is None):
                 return self.finish(stage)
@@ -250,32 +321,105 @@ class LocalUserTrial:
                     or [str(p.Name) for p in fn._properties() if int(p.PropertyFlags) & 128][:3]
                     != ["ControllerId", "OutError", "bSpawnActor"]):
                 return self.finish(stage)
-            # Use a new engine-owned service object. Never assign GameViewport,
-            # write GamePlayers, open a window or set login state.
+            # Use a new engine-owned service object. Never write GamePlayers,
+            # open a window or set login state.
             stage = "view"
             self.log(action="local_step", stage=stage)
-            self.view = self.sdk.construct_object(cls, engine)
+            # mods_base 3.8, WillowObjectFlags.KEEP_ALIVE. No changes to the
+            # engine, the account, or any object predating this offline test.
+            keep_alive = 0x4000
+            self.view = (self.sdk.construct_object(cls, engine, flags=keep_alive)
+                         if self.retain else self.sdk.construct_object(cls, engine))
             if (self.view is None or self.view == cls.ClassDefaultObject or self.view.Class != cls
                     or self.view.Outer != engine or self.view.CreatePlayer.func != fn
                     or not self.empty(world, engine) or len(engine.GamePlayers)):
                 return self.finish(stage)
             stage = "create"
-            self.log(action="local_step", stage=stage, watchers=sp_read(self.watch_removal))
-            answer = self.view.CreatePlayer(0, "", False)
+            self.trace = LocalLifetime(self, engine, world)
+            self.log(action="local_step", stage=stage, watchers=self.trace.install(), retain=self.retain)
+            if self.bind_view:
+                # Disposable offline server only. No Init(), renderer or OS
+                # window. Never replace a viewport or reattach a detached one.
+                stage = "bind_view"
+                if engine.GameViewport is not None or type(self.view.bDisableWorldRendering) is not bool:
+                    return self.finish(stage)
+                self.view.bDisableWorldRendering = True
+                if self.view.bDisableWorldRendering is not True:
+                    return self.finish(stage)
+                self.log(action="local_step", stage=stage)
+                engine.GameViewport = self.view
+                self.bound_view = self.view
+                if not self.empty(world, engine) or len(engine.GamePlayers):
+                    return self.finish(stage)
+                stage = "create"
+            self.trace.mark("before_create")
+            if self.initial:
+                stage = "initial"
+                answer = self.initial_player(engine)
+            else:
+                answer = self.view.CreatePlayer(0, "", False)
             stage = "response"
             if not isinstance(answer, tuple) or len(answer) != 2 or answer[0] is None or answer[1] != "":
                 return self.finish(stage)
             self.user = answer[0]
             self.started = _sp_clock.monotonic()
             self.next = self.started + 1
+            self.trace.mark("returned", force=True)
             stage = "verify"
             if not self.verify(world, engine):
                 return self.finish(stage)
+            stage = "controller"
+            if not self.prepare(world, engine):
+                return self.finish(stage)
+            if self.retain:
+                stage = "retention"
+                self.user.ObjectFlags |= keep_alive
+                if not all(obj.ObjectFlags & keep_alive for obj in (self.user, self.view)):
+                    return self.finish(stage)
+                self.log(action="local_retained", user=True, view=True)
             if online:
                 self.spark_test = SparkTrial(self.sdk, self.log, capacity=4, local_trial=self)
             self.log(action="local_registered")
+            self.trace.mark("end_create", force=True)
         except Exception:
             self.finish(stage)
+
+    def allowed(self, online):
+        return True
+
+    def initial_player(self, engine):
+        """Let the stock startup method pick a slot, without allowing an actor."""
+        api = self.view.CreateInitialPlayer
+        if (str(api.func._path_name()) != "Engine.GameViewportClient:CreateInitialPlayer"
+                or sp_params(api.func) != [("StrProperty", 256), ("BoolProperty", 1280)]):
+            raise ValueError("initial")
+        route = self.viewport_type + ":CreatePlayer"
+        hooks = self.sdk.hooks
+        calls = []
+
+        def actor_guard(obj, args, _ret, _fn):
+            allowed = (obj == self.view and not calls and sp_read(lambda: args.bSpawnActor) is False
+                       and sp_read(lambda: args.ControllerId) == 0)
+            calls.append(allowed)
+            if not allowed:
+                return hooks.Block, None
+
+        key = "bl2_initial_no_actor"
+        hooks.add_hook(route, hooks.Type.PRE, key, actor_guard)
+        try:
+            if hooks.has_hook(route, hooks.Type.PRE, key) is not True:
+                raise ValueError("initial")
+            ok, error = api("")
+            self.log(action="local_initial", accepted=ok is True, one_primary=calls == [True],
+                     reported_error=bool(error))
+            if ok is not True or error != "" or calls != [True] or len(engine.GamePlayers) != 1:
+                raise ValueError("initial")
+            return engine.GamePlayers[0], ""
+        finally:
+            hooks.remove_hook(route, hooks.Type.PRE, key)
+
+    def prepare(self, world, engine):
+        return True
 
     def poll(self, world, engine, login, vacant):
         test = self.spark_test
@@ -310,6 +454,72 @@ class LocalUserTrial:
 class MenuUserTrial(LocalUserTrial):
     """Same actorless request at the final MenuMap boundary. No map travel."""
     target_map = "menumap"
+
+
+class MenuPairTrial(MenuUserTrial):
+    """Offline only. Pair two new engine objects without logging in a character."""
+    pc = None
+
+    def allowed(self, online):
+        return (not online and not self.retain and _sp_os.environ.get("BL2_SERVICE_INSPECT") == "1"
+                and not _sp_os.environ.get("BL2_SPARK_PROBE"))
+
+    def prepare(self, world, engine):
+        cls = self.sdk.find_class(_CONTROLLER)
+        shape = [("ClassProperty", 0), ("ObjectProperty", 16), ("NameProperty", 16), ("StructProperty", 16),
+                 ("StructProperty", 16), ("ObjectProperty", 16), ("BoolProperty", 16), ("ObjectProperty", 1280)]
+        if (not StartupFiles.matches(world.Game, "Engine.Actor", "Spawn", shape)
+                or not self.empty(world, engine) or self.user.Actor is not None
+                or len(engine.GamePlayers) != 1 or engine.GamePlayers[0] != self.user):
+            return False
+        self.log(action="local_step", stage="controller_only")
+        pc = world.Game.Spawn(cls)
+        if (pc is None or pc.Class != cls or pc.WorldInfo != world or pc.bDeleteMe
+                or pc.Player is not None or pc.Pawn is not None or self.user.Actor is not None
+                or len(engine.GamePlayers) != 1 or engine.GamePlayers[0] != self.user
+                or len(world.Game.OnlineSub.Sessions) or world.Game.NumPlayers != 0
+                or len(world.GRI.PRIArray) > 1
+                or any(item != pc.PlayerReplicationInfo for item in world.GRI.PRIArray)):
+            return False
+        # Associate only the new slot and its own unpossessed controller.
+        # No writes to the registered list, identity, login or session fields.
+        self.pc = pc
+        pc.Player = self.user
+        self.user.Actor = pc
+        self.trace.mark("paired", force=True)
+        return self.verify(world, engine)
+
+    def verify(self, world, engine):
+        if self.pc is None:
+            return super().verify(world, engine)
+        pc = self.pc
+        game = world.Game
+        roster = world.GRI.PRIArray
+        info = _sp_local_context(self.sdk, engine)
+        self.samples += 1
+        self.log(action="local_pair", details=info, net=int(world.NetMode), players=int(game.NumPlayers),
+                 sample=self.samples, elapsed=round(_sp_clock.monotonic() - self.started, 3),
+                 capacity=int(game.MaxPlayers), roster=len(roster), sessions=len(game.OnlineSub.Sessions),
+                 linked=self.user.Actor == pc and pc.Player == self.user, pawn=pc.Pawn is not None)
+        return (int(world.NetMode) == 1 and str(world._path_name()).split(".")[0].lower() == self.target_map
+                and engine.GameViewport == self.bound_view and not world.bStartup and world.bBegunPlay
+                and not len(world.PreparingLevelNames) and game.MaxPlayers == 4 and game.NumPlayers == 0
+                and not len(game.OnlineSub.Sessions) and len(roster) <= 1
+                and all(item == pc.PlayerReplicationInfo for item in roster)
+                and info["players"] == info["registered"] == info["controllers"] == info["viewports"] == 1
+                and engine.GamePlayers[0] == self.user and self.user.ControllerId == 0
+                and self.user.ViewportClient == self.view and self.user.Actor == pc
+                and pc.Player == self.user and pc.Pawn is None and not pc.bDeleteMe and pc.WorldInfo == world)
+
+    def poll(self, world, engine, login, vacant):
+        now = _sp_clock.monotonic()
+        if self.done or self.pc is None or now < self.next:
+            return
+        self.next = now + 1
+        if vacant is not True or not self.verify(world, engine):
+            return self.finish("pair_lost")
+        if now - self.started >= 10 and self.samples >= 5:
+            self.finish("pair_stable")
 
 
 class ServerLogin:

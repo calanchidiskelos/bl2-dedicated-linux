@@ -216,8 +216,17 @@ def isolated_check(s, steam, game_pid, pins, config_hash):
 
 def launch(control, create, *, inspect_offline=False, spark_only=False, spark_private=False, spark_menu=False,
            attended=False, title_read=False, startup_files=False, controller_files=False, menu_listener=False,
-           preflight=False, server_login=False, local_user=False, local_menu=False):
-    if local_menu and (not local_user or not spark_only or inspect_offline):
+           preflight=False, server_login=False, local_user=False, local_menu=False, retain_local=False,
+           pair_local=False, bind_view=False, initial_local=False):
+    if initial_local and (not inspect_offline or not local_user or local_menu or retain_local or bind_view):
+        raise ValueError("environment")
+    if bind_view and (not inspect_offline or not local_user or local_menu != pair_local or retain_local):
+        raise ValueError("environment")
+    if pair_local and (not inspect_offline or not local_menu or not local_user or retain_local):
+        raise ValueError("environment")
+    if retain_local and (not local_user or not inspect_offline or local_menu):
+        raise ValueError("environment")
+    if local_menu and (not local_user or not (spark_only or pair_local)):
         raise ValueError("environment")
     if local_user and (inspect_offline == spark_only or not preflight or server_login or create
                        or spark_private or spark_menu or title_read or startup_files or controller_files):
@@ -301,8 +310,16 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
             env["BL2_SERVICE_INSPECT"] = "1"
         if local_user:
             env["BL2_LOCAL_USER"] = "1"
+            if initial_local:
+                env["BL2_INITIAL_PLAYER"] = "1"
+            if bind_view:
+                env["BL2_LOCAL_VIEW"] = "1"
+            if retain_local:
+                env["BL2_LOCAL_RETAIN"] = "1"
             if local_menu:
                 env["BL2_LOCAL_MENU"] = "1"
+            if pair_local:
+                env["BL2_LOCAL_PAIR"] = "1"
         if server_login:
             env["BL2_SERVER_LOGIN"] = "1"
         if spark_only:
@@ -403,6 +420,14 @@ if __name__ == "__main__":
                         help="Caverns test only. One local user without an actor, no online session creation.")
     parser.add_argument("--local-menu", action="store_true",
                         help="Use the local user only in the dedicated MenuMap. Stop before map travel.")
+    parser.add_argument("--retain-local", action="store_true",
+                        help="Offline comparison only. Keep the two new objects alive until process exit.")
+    parser.add_argument("--pair-local", action="store_true",
+                        help="Offline MenuMap only. Pair an unpossessed controller and verify for ten seconds.")
+    parser.add_argument("--bind-view", action="store_true",
+                        help="Offline only. Associate the engine-owned non-rendering viewport client.")
+    parser.add_argument("--initial-local", action="store_true",
+                        help="Offline only. Ask the engine to select the initial player without an actor.")
     parser.add_argument("--server-login", action="store_true",
                         help="Check native GameInfo login once in the four-slot online preflight")
     parser.add_argument("--spark-only", action="store_true")
@@ -421,7 +446,8 @@ if __name__ == "__main__":
                        title_read=cli.title_read, startup_files=cli.startup_files,
                        controller_files=cli.controller_files, menu_listener=cli.menu_listener,
                        preflight=cli.caverns_preflight, server_login=cli.server_login, local_user=cli.local_user,
-                       local_menu=cli.local_menu)
+                       local_menu=cli.local_menu, retain_local=cli.retain_local, pair_local=cli.pair_local,
+                       bind_view=cli.bind_view, initial_local=cli.initial_local)
         control.write(phase)
     except Exception as exc:
         # Never copy untrusted exception messages or paths into telemetry.

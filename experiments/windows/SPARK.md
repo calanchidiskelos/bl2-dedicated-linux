@@ -225,8 +225,8 @@ La [firma di CreatePlayer in UE3](https://greatemerald.eu/uncodex/UT3/engine/gam
 è servita come riferimento. Il laboratorio controlla la firma effettiva di BL2.
 
 La sonda costruisce un solo oggetto `WillowGameViewportClient` in memoria.
-Chiama una volta `CreatePlayer` con `bSpawnActor=False`. Lascia invariati
-`GameViewport`, gli stati di accesso e le decisioni del servizio. Soltanto
+Il percorso ordinario chiama una volta `CreatePlayer` con `bSpawnActor=False`.
+Lascia invariati gli stati di accesso e le decisioni del servizio. Soltanto
 il gioco gestisce l’elenco `GamePlayers`. Il programma richiede tre controlli
 positivi intervallati nel tempo, processo dedicato, zero personaggi e zero
 sessioni. Il ramo di prova non ha accesso alla creazione di partite.
@@ -244,6 +244,62 @@ di rifiuto di SHiFT. La richiesta Spark di questo percorso richiede che
 la registrazione sia ancora valida. Il limite di quattro giocatori nel
 mondo vuoto non dimostra l’esistenza di quattro posti pubblici su SHiFT.
 
+### Quando si perde la registrazione
+
+Il primo registro ordinario poteva saltare 2,5 secondi tra due campioni.
+La sonda ora osserva separatamente le notifiche del motore e i primi
+aggiornamenti. Si limita a registrare tempi, nomi di metodi predefiniti,
+conteggi e confronti fra oggetti. La notifica di rimozione non viene bloccata.
+
+Nel test di riferimento a Caustic Caverns, `NotifyPlayerAdded` termina a
+21,625 ms dall’inizio della misura. `CreatePlayer` ritorna a 22,299 ms e
+la sonda completa le verifiche iniziali a 51,310 ms. Il motore invoca
+`NotifyPlayerRemoved` a 54,890 ms senza che il tempo del mondo sia avanzato.
+Alla fine della notifica l’utente è ancora presente. Alla prima lettura del
+timer, a 432,361 ms, l’elenco è già vuoto e il collegamento al viewport è perso.
+Questi tempi includono il costo degli osservatori. Non misurano il momento
+esatto della cancellazione. Il segnale precede il controllo successivo di
+sessione e login della sonda.
+
+I confronti seguenti usano una VM senza rete e processi separati. Aggiungere
+le opzioni indicate a `--inspect-offline --caverns-preflight --local-user`.
+
+| Opzione aggiuntiva | Risultato |
+|---|---|
+| `--retain-local` | L’SDK conferma `KEEP_ALIVE` sui due nuovi oggetti. Entrambi esistono ancora al secondo controllo. L’elenco degli utenti è vuoto. |
+| `--bind-view` | La sonda collega il componente al motore solo se non esiste già un viewport e disattiva il rendering. Il motore rimuove sia il collegamento sia l’utente. |
+| `--local-menu --pair-local` | Solo in MenuMap, senza viaggio. Un controller creato separatamente resta associato all’utente, senza Pawn. La registrazione si perde. Resta una voce di replica del controller, quindi questa modalità non è idonea per una partita. |
+| `--local-menu --pair-local --bind-view` | Il controller resta collegato e senza personaggio, ma l’utente perde la registrazione e il motore scollega il componente. |
+| `--initial-local` | [CreateInitialPlayer](https://www.bad-day.se/uncodex/udk2011-03beta2/Source_engine/gameviewportclient.html) sceglie lo slot primario e restituisce vero, senza errore. La sonda osserva una sola richiesta con `bSpawnActor=False`. Segue comunque la rimozione. |
+
+Tutti e sei i test hanno mantenuto `NetMode=1`, limite 4, nessun giocatore
+in partita e nessuna sessione online. I tempi sono espressi in millisecondi
+dall’avvio della singola osservazione. L’ultima colonna indica le identità
+replicate al controllo finale. Il tempo del mondo non era ancora avanzato
+all’inizio di ciascuna notifica di rimozione.
+
+| Prova | Ritorno dalla creazione | Inizio notifica di rimozione | Prima lettura successiva con elenco vuoto | Identità |
+|---|---:|---:|---:|---:|
+| Riferimento | 22,299 | 54,890 | 432,361 | 0 |
+| Protezione dalla raccolta degli oggetti | 6,748 | 38,937 | 843,387 | 0 |
+| Controller senza personaggio | 6,891 | 101,034 | 973,841 | 1 |
+| Componente senza rendering collegato | 7,200 | 51,233 | 354,470 | 0 |
+| Controller e componente collegato | 23,275 | 119,196 | 849,711 | 1 |
+| Scelta automatica dell’utente | 8,944 | 52,105 | 920,902 | 0 |
+
+La prova con il solo controller è stata fermata dal supervisore su richiesta
+dopo il distacco. I frequenti eventi `PlayerTick` occupavano le finestre di
+campionamento condivise con `Timer`. La verifica in MenuMap ora usa entrambi
+gli eventi. Nella prova combinata il controllo ha rilevato autonomamente la
+perdita della registrazione e ha chiuso il processo.
+
+Il [codice di riferimento UE3](https://greatemerald.eu/uncodex/UT3/Source_engine/gameviewportclient.html)
+distingue l’oggetto `GameViewportClient` dalla superficie nativa `FViewport`.
+La prova collega il primo e non apre finestre. L’assenza di una superficie
+nativa è un’ipotesi da approfondire. La notifica osservata non identifica la
+funzione nativa responsabile della rimozione. Il laboratorio non reinserisce
+gli utenti e non cambia gli esiti delle verifiche.
+
 ### Ripetere le verifiche nel laboratorio
 
 Aggiungere le opzioni a `run_private.py` con una nuova cartella di controllo
@@ -255,8 +311,11 @@ e le verifiche di isolamento o di profilo online già previste dal supervisore.
 | `--spark-only --caverns-preflight --local-user` | Ripetere il controllo con Steam online. Consentire una richiesta Spark solo con l’utente ancora registrato. |
 | `--spark-only --caverns-preflight --local-user --local-menu` | Eseguire la prova solo in MenuMap, con viaggio bloccato. |
 
-I risultati sono negli eventi `local_step`, `local_registered`, `local_check`
-e `local_finish`. Il profilo non usa credenziali sulla riga di comando, non
+I risultati sono negli eventi `local_step`, `local_registered`, `local_edge`,
+`local_check`, `local_pair`, `local_initial` e `local_finish`. Le varianti con
+protezione degli oggetti, associazione del controller, collegamento al
+viewport o scelta automatica sono escluse dal percorso online. Il profilo
+non usa credenziali sulla riga di comando, non
 carica un personaggio e non modifica il normale avvio LAN.
 
 ## Verifica senza gioco

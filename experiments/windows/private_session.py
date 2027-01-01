@@ -201,7 +201,12 @@ class PrivateSession(LanSession):
                      or (os.environ.get("BL2_SPARK_PROBE") == "1" and not os.environ.get("BL2_SERVICE_INSPECT")))
                 and not os.environ.get("BL2_SERVER_LOGIN")):
             menu_user = os.environ.get("BL2_LOCAL_MENU") == "1"
-            self.local_trial = (MenuUserTrial if menu_user else LocalUserTrial)(self.sdk, self.log)
+            pair = menu_user and os.environ.get("BL2_LOCAL_PAIR") == "1"
+            trial_type = MenuPairTrial if pair else MenuUserTrial if menu_user else LocalUserTrial
+            self.local_trial = trial_type(self.sdk, self.log)
+            self.local_trial.retain = os.environ.get("BL2_LOCAL_RETAIN") == "1"
+            self.local_trial.bind_view = os.environ.get("BL2_LOCAL_VIEW") == "1"
+            self.local_trial.initial = os.environ.get("BL2_INITIAL_PLAYER") == "1"
         if (not create and target.lower() == "caverns_p" and
                 os.environ.get("BL2_SERVER_LOGIN") == "1"):
             self.server_login = ServerLogin(self.sdk, self.log)
@@ -299,15 +304,16 @@ class PrivateSession(LanSession):
         """Never travel with a diagnostic user or a temporary controller."""
         if os.environ.get("BL2_LOCAL_MENU") == "1":
             trial = self.local_trial
-            if trial is not None and not trial.sent and os.environ.get("BL2_SPARK_PROBE") == "1":
+            online = os.environ.get("BL2_SPARK_PROBE") == "1"
+            if trial is not None and not trial.sent and (online or os.environ.get("BL2_SERVICE_INSPECT") == "1"):
                 try:
                     sub = world.Game.OnlineSub
                     api = world.Game.GameInterface or sub.GameInterface
                     status, state, current = _private_session_state(api, "Game")
                     if (current is None and status in ("absent", "no_settings")
                             and _online_code(api.CurrentGameState) == 0 and not len(sub.Sessions)
-                            and _private_login(sub.PlayerInterface) is True):
-                        trial.start(world, engine, online=True)
+                            and (not online or _private_login(sub.PlayerInterface) is True)):
+                        trial.start(world, engine, online=online)
                 except Exception:
                     trial.finish("menu_error")
             return False
@@ -361,15 +367,19 @@ class PrivateSession(LanSession):
 
     def observe_local_user(self, world, engine):
         trial = self.local_trial
-        if trial is None or not trial.sent:
+        if trial is None or not trial.sent or trial.done or trial.started is None:
             return
         try:
+            trial.trace.mark("before_session", force=True)
             sub = world.Game.OnlineSub
             api = world.Game.GameInterface or sub.GameInterface
             status, state, current = _private_session_state(api, "Game")
             vacant = (current is None and status in ("absent", "no_settings")
                       and _online_code(api.CurrentGameState) == 0 and not len(sub.Sessions))
-            trial.poll(world, engine, _private_login(sub.PlayerInterface), vacant)
+            trial.trace.mark("before_login")
+            login = _private_login(sub.PlayerInterface)
+            trial.trace.mark("after_login")
+            trial.poll(world, engine, login, vacant)
         except Exception:
             trial.finish("inspection_error")
 

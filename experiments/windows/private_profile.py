@@ -130,7 +130,7 @@ def prepare(files, plan, *, create=False, preflight=False):
         if changed.count(menu_gate) != 1:
             raise ValueError("Missing menu boundary")
         changed = changed.replace(menu_gate,
-            "    if not travel_attempted and event.endswith(':Timer') and LAN is not None:\n"
+            "    if not travel_attempted and event.endswith((':Timer', ':PlayerTick')) and LAN is not None:\n"
             "        LAN.observe_local_user(world,engine)\n" + menu_gate)
     travel = "        if MAP_START is not None:MAP_START.register()\n        travel_attempted=True"
     if changed.count(travel) != 1 or changed.index(travel) < changed.index("not TRACE.travel_ready(world,engine)"):
