@@ -1,6 +1,7 @@
 """Run the menu with the original INI in the disposable BL2Test copy only."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -12,6 +13,45 @@ from experiments.windows import lab_windows as lab, run_empty as base
 GAME = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Borderlands 2")
 MAIN = Path("sdk_mods/__main__.py")
 ARGS = ("-Windowed", "-ResX=640", "-ResY=360", "-NoStartupMovies", "-forcelogflush", "-nosound")
+CHECK_INTERVAL = 12
+
+
+def _cloud_off(data):
+    if len(data) > 4 * 1024 * 1024:
+        return False
+    entries = re.findall(rb'"49520"\s*\{([^{}]*)\}', data)
+    return len(entries) == 1 and re.findall(rb'"cloudenabled"\s*"([^"]*)"', entries[0], re.I) == [b"0"]
+
+
+def _steam_profile(expected):
+    """Keep the original profile directory in memory only. Do not read the live save index."""
+    root = GAME.parent.parent.parent / "userdata"
+    if root.resolve(strict=True) != root:
+        raise ValueError("environment")
+    users = [p for p in root.iterdir() if p.is_dir()]
+    if (len(users) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", users[0].name)
+            or users[0].resolve(strict=True) != users[0] or expected is not None and users[0] != expected):
+        raise ValueError("environment")
+    path = lab.stock(users[0] / "7/remote/sharedconfig.vdf")
+    with path.open("rb") as stream:
+        if not _cloud_off(stream.read(4 * 1024 * 1024 + 1)):
+            raise ValueError("environment")
+    return users[0]
+
+
+def _check_state(state, online, steam, profile, child_pid=None):
+    """The snapshot provider enforces the online topology or identifies the isolated lab."""
+    private_lab = not online
+    if (Path.home() != Path(r"C:\Users\BL2Test") or Path(state["docs"]) != Path.home() / "Documents"
+            or state["admin"] is not False or state["desktop"] is not True
+            or state["isolated"] is not False or state["private_lab"] is not private_lab
+            or state["steam"] is not True or not steam or state["steam_pid"] != steam
+            or not state["steam_path"] or Path(state["steam_path"]) != GAME.parent.parent.parent / "steam.exe"):
+        raise ValueError("environment")
+    if (state["servers"] != ([] if child_pid is None else [child_pid])
+            or any(child_pid is None or pid != child_pid for pid in state["game"] + state["beacon"])):
+        raise ValueError("busy")
+    return _steam_profile(profile)
 
 
 def run(control, online):
@@ -20,22 +60,29 @@ def run(control, online):
     slots_safe = base.no_local_slots
     if online:
         from experiments.windows import run_private
-        state = run_private.snapshot()
+        take_snapshot = run_private.snapshot
         pins = os.environ.get("BL2_VERIFIED_LAB_FILES")
+        pins = tuple(pins.lower().split(",")) if pins else None
         config_hash = os.environ.get("BL2_VERIFIED_MENU_CONFIG")
         if config_hash:
             config_hash = config_hash.lower()
-        run_private.environment(state, state["steam_pid"], pins=tuple(pins.lower().split(",")) if pins else None,
-                                config_hash=config_hash)
+
+        def preflight(state):
+            run_private.environment(state, state["steam_pid"], pins=pins, config_hash=config_hash)
+
         def slots_safe(state):
             return run_private.lab_slots(state, config_hash)
     else:
-        state = base.snapshot()
-        if (state["admin"] or not state["desktop"] or not state["private_lab"] or not state["steam"]
-                or not base.cloud_disabled(GAME, state, reuse=True)):
-            raise ValueError("environment")
-    if state["servers"] or state["game"] or state["beacon"] or not slots_safe(state):
-        raise ValueError("busy")
+        take_snapshot = base.snapshot
+
+        def preflight(state):
+            if not base.cloud_disabled(GAME, state, reuse=True):
+                raise ValueError("environment")
+
+    state = take_snapshot()
+    steam = state["steam_pid"]
+    profile = _check_state(state, online, steam, None)
+    preflight(state)
     defaults = lab.verify_game(GAME)
     files, _ = lab.build(GAME, Path(r"D:\BL2\Input\Save0003.sav"),
                          Path(r"D:\BL2\Input\willow2-sdk.zip"), "empty")
@@ -68,12 +115,25 @@ def run(control, online):
             return "stopped"
         exe = trial / lab.WIN / "Borderlands2.exe"
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("BL2_", "PYTHON"))}
+        state = take_snapshot()
+        _check_state(state, online, steam, profile)
+        preflight(state)
+        if control.stopping():
+            return "stopped"
         child = subprocess.Popen([str(exe), *ARGS], cwd=exe.parent, env=env)
         control.pid = child.pid
         deadline = time.monotonic() + 900
+        next_check = time.monotonic() + CHECK_INTERVAL
         while child.poll() is None and time.monotonic() < deadline:
             if control.stopping():
                 return "stopped"
+            now = time.monotonic()
+            if now >= next_check:
+                state = take_snapshot()
+                if child.poll() is not None:
+                    break
+                _check_state(state, online, steam, profile, child.pid)
+                next_check = now + CHECK_INTERVAL
             if not slots_safe(state):
                 raise ValueError("slot")
             active = report.is_file() and lab.stock(report).stat().st_size > 0

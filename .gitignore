@@ -160,6 +160,7 @@
 !/experiments/windows/run_private.py
 !/experiments/windows/spark_path.py
 !/experiments/windows/test_lobby_compare.py
+!/experiments/windows/test_lobby_client.py
 !/experiments/windows/test_lobby_probe.py
 !/experiments/windows/test_online_index.py
 !/experiments/windows/test_private_invite.py

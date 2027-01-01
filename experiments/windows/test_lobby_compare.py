@@ -10,6 +10,25 @@ from experiments.windows.lobby_compare import LIMIT, compare, main
 
 
 class LobbyCompareTests(unittest.TestCase):
+    def test_compare_process_in_both_log_formats(self):
+        private = "PRIVATE_VALUE"
+        for field in ("event", "action"):
+            record = {field: "sp_timing", "ms": 0, "phase": "post", "ordinal": 1,
+                      "method": "StartProcess", "current": -1, "same": True, "option": private}
+            report = compare([{field: "sp_timing", "installed": ["StartProcess_post", private]},
+                              record | dict(boolean=False), record | dict(ordinal=2, byte=0),
+                              record | dict(ordinal=3, boolean=private, byte=True),
+                              record | dict(method=private)])
+            timing = report["spark_timing"]
+            self.assertEqual(timing["registered"], ["StartProcess_post"])
+            a, b, c = timing["events"]
+            self.assertIs(a["boolean"], False)
+            self.assertEqual(a["current"], -1)
+            self.assertEqual(b["byte"], 0)
+            self.assertNotIn("boolean", b)
+            self.assertNotIn("boolean", c)
+            self.assertNotIn("byte", c)
+            self.assertNotIn(private, json.dumps(report))
     sample = dict(event="sample", map="MenuMap", t=100, status="active", local=1, net=0,
                   sessions=1, state=0, cached=0, match="SMT_Invalid",
                   flags=dict(NumPublicConnections=0, NumPrivateConnections=1, bShouldAdvertise=False),

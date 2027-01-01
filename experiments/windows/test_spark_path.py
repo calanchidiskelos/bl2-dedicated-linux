@@ -162,6 +162,12 @@ class SparkTrialTests(unittest.TestCase):
         self.request.assert_not_called()
 
     def test_disallow_conflicting_modes(self):
+        for options in ({}, dict(spark_menu=True), dict(spark_private=True), dict(inspect_offline=True)):
+            with self.assertRaises(ValueError):
+                runner.launch(None, False, title_read=True, **options)
+        for options in ({}, dict(spark_only=True), dict(spark_private=True), dict(inspect_offline=True)):
+            with self.assertRaises(ValueError):
+                runner.launch(None, False, attended=True, **options)
         for kwargs in (dict(create=True), dict(create=False, inspect_offline=True)):
             with self.assertRaises(ValueError):
                 runner.launch(None, spark_only=True, **kwargs)
@@ -239,6 +245,75 @@ class SparkTrialTests(unittest.TestCase):
         self.assertEqual(sp.sp_step_name(SECRET + "_CheckForTMS"), "contains_TMS")
         self.assertEqual(sp.sp_step_name(SECRET), "other")
         self.assertIsNone(sp.sp_step_name(object()))
+
+    def test_timeline_distinguishes_false_zero_and_unknown(self):
+        self.hooks.Type.PRE = 0
+        rows = []
+        sp.sp_timeline(Record(hooks=self.hooks), lambda **v: rows.append(v), lambda: self.spark)
+        obj = self.spark.SparkInitialization = Record(CurrentStep=-1, Waiting=False, StepConfiguration=[SECRET])
+        desc = declaration("GearboxFramework.SparkInitializationProcess:StartProcess",
+                           [prop("ReturnValue", "BoolProperty", 128 | 1280)])
+        self.assertEqual(len(rows[0]["installed"]), 14)
+        cb = self.hooks.add_hook.call_args_list[3].args[-1]
+        for value in (False, 0, None, False):
+            self.assertIsNone(cb(obj, Record(unsafe=SECRET), value, Record(func=desc)))
+        self.assertEqual([r["boolean"] for r in rows[1:]], [False, None, None, False])
+        self.assertEqual([r["byte"] for r in rows[1:]], [None, 0, None, None])
+        self.assertTrue(all(r["same"] and r["expected"] for r in rows[1:]))
+        self.assertEqual(rows[-1]["ordinal"], 4)
+        self.assertNotIn(SECRET, json.dumps(rows))
+
+    def test_title_matching_is_private_and_passive(self):
+        self.hooks.Type.PRE = 0
+        rows = []
+        sp.sp_title_trace(Record(hooks=self.hooks), lambda **v: rows.append(v))
+        installed = {v.args[2]: v.args[3] for v in self.hooks.add_hook.call_args_list}
+        self.assertEqual(len(installed), 16)
+        name = installed["bl2_title_GetDownloadPatcherFileName_post"]
+        add = installed["bl2_title_AddFileToDownload_pre"]
+        self.assertIsNone(name(None, None, SECRET, Record(func=declaration("GetDownloadPatcherFileName"))))
+        fn = declaration("AddFileToDownload", [prop("ControllerId", "ByteProperty"), prop("File", "StrProperty")])
+        self.assertIsNone(add(Record(Files=[]), Record(ControllerId=0, File=SECRET), None, Record(func=fn)))
+        self.assertTrue(rows[-1]["matches_native"] and rows[-1]["primary"])
+        self.assertNotIn(SECRET, json.dumps(rows))
+
+    def test_title_download_is_not_an_initialization_notification(self):
+        base = "OnlineSubsystemSteamworks.OnlineSubsystemSteamworks:"
+        string = prop("File", "StrProperty")
+        status = Mock(func=declaration(base + "GetTitleFileState",
+                      [string, prop("ReturnValue", "ByteProperty", 128 | 1280)]))
+        status.return_value = Record(name="OERS_NotStarted")
+        request = Mock(func=declaration(base + "ReadTitleFile", [prop("ControllerId", "ByteProperty"),
+                       string, prop("ReturnValue", "BoolProperty", 128 | 1280)]), return_value=True)
+        provider = Record(GetTitleFileState=status, ReadTitleFile=request)
+        spark = Record(GetDownloadPatcherFileName=Mock(func=declaration(
+            "GearboxFramework.SparkInterfaceImpl:GetDownloadPatcherFileName",
+            [prop("ReturnValue", "StrProperty", 128 | 1280)]), return_value=SECRET),
+            IsTmsComplete=Mock(return_value=False), SetTmsComplete=Mock())
+        probe = sp.TitleRead(lambda **v: self.rows.append(v))
+        self.assertEqual(probe.poll(spark, provider), "waiting")
+        status.return_value.name = "OERS_Done"
+        self.assertEqual(probe.poll(spark, provider), "waiting")
+        spark.IsTmsComplete.return_value = True
+        self.assertEqual(probe.poll(spark, provider), "ready")
+        request.assert_called_once_with(0, SECRET)
+        spark.SetTmsComplete.assert_not_called()
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+        # Reproduce the dedicated server's synchronous negative return.
+        spark.IsTmsComplete.return_value = False
+        status.return_value.name = "OERS_Failed"
+        request.reset_mock()
+        request.return_value = False
+        failed = sp.TitleRead(lambda **v: self.rows.append(v))
+        self.assertEqual(failed.poll(spark, provider), "title_not_accepted")
+        request.assert_called_once_with(0, SECRET)
+        spark.SetTmsComplete.assert_not_called()
+        spark.GetDownloadPatcherFileName.return_value = "../" + SECRET
+        rejected = sp.TitleRead(lambda **v: self.rows.append(v))
+        self.assertEqual(rejected.poll(spark, provider), "invalid_title")
+        request.assert_called_once()
+        self.assertNotIn(SECRET, json.dumps(self.rows))
 
     def test_menu_probe_is_opt_in_single_and_does_not_create(self):
         from experiments.windows import private_session as session

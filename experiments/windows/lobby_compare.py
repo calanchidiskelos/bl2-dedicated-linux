@@ -16,6 +16,7 @@ _SPARK = ("instance", "init", "WithSpark", "WithShift", "IsSparkEnabled", "IsShi
           "IsInitializing", "IsInitialized", "IsDisabled", "IsTmsComplete", "Waiting", "spark_login")
 _STEPS = ("StartProcess", "PerformStep", "CheckForTMS", "HttpInit",
           "CompleteInitialization", "TriggerSparkInitializedDelegates")
+_TIMED = ("InitWithController",) + _STEPS
 _MATCH = ("SMT_Invalid", "SMT_Lobby", "SMT_GameServer", "SMT_Internet", "SMT_LAN",
           "SMT_Server", "SMT_LobbyGame", "SMT_LobbyServer")
 _METHODS = ("CreateOnlineGame", "StartOnlineGame", "UpdateOnlineGame", "DestroyOnlineGame",
@@ -53,7 +54,8 @@ def _snapshot(row):
                 spark=_switches(row.get("spark"), _SPARK))
     result.update(_switches(row, ("linked", "named", "server_key", "signed_in")))
     if isinstance(row.get("spark"), dict):
-        step = _number(row["spark"].get("CurrentStep"), 255)
+        step = row["spark"].get("CurrentStep")
+        step = step if type(step) is int and -1 <= step <= 255 else None
         if step is not None:
             result["spark"]["CurrentStep"] = step
     for key in ("create_listeners", "start_listeners"):
@@ -63,10 +65,32 @@ def _snapshot(row):
     return result
 
 
+def _process_event(row):
+    """Same allowlist for a menu log and a server log. Preserve missing returns."""
+    method, phase = row.get("method"), row.get("phase")
+    if method not in _TIMED or phase not in ("pre", "post"):
+        return None
+    ms, ordinal = _number(row.get("ms"), 900000), _number(row.get("ordinal"), 1024)
+    if ms is None or not ordinal:
+        return None
+    result = dict(method=method, phase=phase, ordinal=ordinal, ms=ms)
+    result.update(_switches(row, ("expected", "same", "waiting")))
+    current = row.get("current")
+    if type(current) is int and -1 <= current <= 255:
+        result["current"] = current
+    if phase == "post":
+        result.update(_switches(row, ("boolean",)))
+        code = _number(row.get("byte"), 255)
+        if code is not None and "boolean" not in result:
+            result["byte"] = code
+    return result
+
+
 def compare(rows):
     """Keep menu samples separate from whole-run calls, which need not carry a map."""
     calls = {}
     periods, events = [], []
+    timeline, installed = [], []
     prior_menu = False
     counts = dict(menu=0, other=0, active=0, absent=0)
     states, cached = {}, {}
@@ -77,6 +101,14 @@ def compare(rows):
         if not isinstance(row, dict):
             raise ValueError("Invalid record")
         kind = row.get("event")
+        if kind == "sp_timing" or row.get("action") == "sp_timing":
+            keys = row.get("installed")
+            if isinstance(keys, list):
+                installed = [key for name in _TIMED for key in (name + "_pre", name + "_post") if key in keys]
+            item = _process_event(row)
+            if item and len(timeline) < 210:
+                timeline.append(item)
+            continue
         if kind == "fault":
             faults += 1
         if kind not in ("sample", "call"):
@@ -138,6 +170,8 @@ def compare(rows):
                   menu_periods=periods, events=events)
     if last_active is not None and last_active != latest:
         result["last_active_menu"] = last_active
+    if timeline or installed:
+        result["spark_timing"] = dict(registered=installed, events=timeline)
     return result
 
 

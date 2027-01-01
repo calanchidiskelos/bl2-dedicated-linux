@@ -242,6 +242,12 @@ class LobbyProbe:
         self.log(event="api", role="spark_steps", methods=installed)
 
     def install(self):
+        if "sp_title_trace" in globals():
+            read(lambda: sp_title_trace(self.sdk, lambda **kw: self.log(event="sp_title", **kw)))
+        if "sp_timeline" in globals():
+            def get_spark():
+                return self.sdk.find_object("WillowGame.WillowGameEngine", "Transient.WillowGameEngine_0").SparkInterface
+            read(lambda: sp_timeline(self.sdk, lambda **kw: self.log(event="sp_timing", **kw), get_spark))
         read(self.install_steps)
         for path in ("Engine.PlayerController:PlayerTick", "Engine.GameInfo:Timer",
                      "WillowGame.WillowGameInfo:Timer", "Engine.GameInfo:PostBeginPlay",

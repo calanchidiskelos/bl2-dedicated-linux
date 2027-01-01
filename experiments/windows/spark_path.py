@@ -1,4 +1,5 @@
-"""Read the game's declarations and callback owners without touching identities."""
+"""Observe Spark and support opt-in native requests on a vacant test server."""
+import os as _sp_os
 import re as _sp_re
 import time as _sp_clock
 
@@ -198,6 +199,208 @@ def sp_progress(spark):
     return seen
 
 
+def sp_structure(sdk, spark):
+    """Public declaration names and state types only, never inspect network payloads."""
+    process = sp_read(lambda: spark.SparkInitialization)
+    patcher = sp_read(lambda: next(obj for obj in sdk.find_all("Engine.IniLocPatcher")
+                                    if not str(obj.Name).startswith("Default__")))
+    result = {}
+    if patcher is not None:
+        result["title"] = dict(files=sp_read(lambda: len(patcher.Files)),
+                               provider=sp_read(lambda: sp_label(patcher.TitleFileInterface.Class.Name)),
+                               live=sp_read(lambda: sum(1 for obj in sdk.find_all("Engine.IniLocPatcher")
+                                                        if not str(obj.Name).startswith("Default__"))))
+        flags = {}
+        for key in dir(patcher):
+            if not sp_label(key) or not key.lower().endswith(("delegates", "callbacks")):
+                continue
+            flags[key] = sp_read(lambda: len(getattr(patcher, key)))
+        result["title"]["listeners"] = flags
+    for role, obj in (("process", process), ("patcher", patcher)):
+        if obj is None:
+            continue
+        fields, methods, switches = [], {}, {}
+        for key in sorted(dir(obj)):
+            if not sp_label(key) or key.startswith("_") or key.startswith(("E", "Default", "VfTable")):
+                continue
+            lower = key.lower()
+            if any(k in lower for k in ("secret", "token", "password", "key", "ticket", "url", "auth",
+                                        "user", "message", "account", "response", "session", "request")):
+                continue
+            if not any(k in lower for k in ("process", "ini", "step", "tick", "run", "start", "controller",
+                                             "world", "wait", "active", "thread", "stop", "task", "time",
+                                             "downlo", "patch", "file", "finish", "complete", "delegate", "tms",
+                                             "enable", "disable", "connect", "player", "service", "update")):
+                continue
+            fields.append(key)
+            value = sp_read(lambda: getattr(obj, key))
+            if type(value) is bool:
+                switches[key] = value
+            elif callable(value):
+                methods[key] = sp_read(lambda: sp_params(value.func))
+        result[role] = dict(fields=fields[:90], methods=methods, switches=switches)
+    return result
+
+
+def sp_title_trace(sdk, emit):
+    """Observe title-file setup, without recording file names, URLs or content."""
+    hooks = sdk.hooks
+    expected_file = [None]
+    counters = {}
+    installed = []
+    def observe(method, phase):
+        def action(caller, args, ret, func):
+            try:
+                counters[method, phase] = index = counters.get((method, phase), 0) + 1
+                if index > 8:
+                    return
+                fn = sp_read(lambda: func.func) or sp_read(lambda: func._func)
+                shape = sp_read(lambda: sp_params(fn))
+                row = dict(method=method, phase=phase, ordinal=index,
+                           files=sp_read(lambda: len(caller.Files)), signature=shape if index == 1 else None)
+                if phase == "post" and method == "GetDownloadPatcherFileName":
+                    if type(ret) is str and 0 < len(ret) <= 256:
+                        expected_file[0] = ret
+                        row["has_name"] = True
+                if method in ("AddFileToDownload", "DownloadFiles", "ReadTitleFile",
+                              "OnReadFileComplete", "OnReadTitleFileComplete") and phase == "pre":
+                    for prop in fn._properties():
+                        if int(prop.PropertyFlags) & 0x480 != 128:
+                            continue
+                        key = str(prop.Name)
+                        if str(prop.Class.Name) == "StrProperty" and expected_file[0]:
+                            row["matches_native"] = getattr(args, key) == expected_file[0]
+                        if str(prop.Class.Name) == "ByteProperty":
+                            row["primary"] = int(getattr(args, key)) == 0
+                        if str(prop.Class.Name) == "BoolProperty":
+                            row["flag"] = getattr(args, key) is True
+                if phase == "post" and type(ret) is bool:
+                    row["boolean"] = ret
+                emit(**row)
+            except Exception:
+                pass
+        return action
+    for path, methods in (("Engine.IniLocPatcher", ("Init", "AddFileToDownload", "DownloadFiles",
+                                                   "OnReadTitleFileComplete", "OnReadFileComplete")),
+                          ("GearboxFramework.SparkInterfaceImpl", ("GetDownloadPatcherFileName", "SetTmsComplete")),
+                          ("OnlineSubsystemSteamworks.OnlineSubsystemSteamworks", ("ReadTitleFile",))):
+        for method in methods:
+            target = path + ":" + method
+            for phase in ("pre", "post"):
+                kind = sp_read(lambda: getattr(hooks.Type, phase.upper()))
+                if kind is None:
+                    continue
+                name = "bl2_title_" + method + "_" + phase
+                sp_read(lambda: hooks.add_hook(target, kind, name, observe(method, phase)))
+                if sp_read(lambda: hooks.has_hook(target, kind, name)) is True:
+                    installed.append(method + "_" + phase)
+    emit(installed=installed)
+
+
+def sp_timeline(sdk, emit, get_spark):
+    """Same passive PRE/POST observer in the client and the dedicated server."""
+    hooks = sdk.hooks
+    counts = {}
+    first = [None]
+    installed = []
+    prefix = "GearboxFramework.SparkInitializationProcess:"
+    def observe(method, phase):
+        def action(caller, args, ret, func):
+            try:
+                # Count repeated calls individually and bound the whole trace.
+                idx = counts.get((method, phase), 0) + 1
+                counts[method, phase] = idx
+                if idx > 8 and idx not in (16, 32, 64, 128, 256, 512, 1024):
+                    return
+                stamp = _sp_clock.monotonic()
+                if first[0] is None:
+                    first[0] = stamp
+                desc = sp_read(lambda: func.func) or sp_read(lambda: func._func)
+                shape = sp_read(lambda: sp_params(desc))
+                described = sp_read(lambda: str(desc._path_name()) == prefix + method)
+                active = sp_read(lambda: get_spark().SparkInitialization)
+                current = sp_read(lambda: caller.CurrentStep)
+                waiting = sp_read(lambda: caller.Waiting)
+                definition = sp_read(lambda: caller.StepConfiguration)
+                count = sp_read(lambda: len(definition))
+                info = dict(method=method, phase=phase, ordinal=idx,
+                            ms=round((stamp - first[0]) * 1000), signature=shape if idx == 1 else None,
+                            expected=described, same=(caller == active) if active is not None else None,
+                            current=current if type(current) is int and -1 <= current <= 255 else None,
+                            waiting=waiting if type(waiting) is bool else None,
+                            entries=count if type(count) is int and count <= 255 else None)
+                if method == "InitWithController" and phase == "pre" and described and shape == [
+                        ("ByteProperty", 0), ("BoolProperty", 0), ("DelegateProperty", 0)]:
+                    props = [p for p in desc._properties() if int(p.PropertyFlags) & 128]
+                    flag = sp_label(props[1].Name)
+                    value = sp_read(lambda: getattr(args, flag))
+                    info.update(option=flag, enabled=value if type(value) is bool else None)
+                if phase == "post":
+                    info["boolean"] = ret if type(ret) is bool else None
+                    info["byte"] = int(ret) if isinstance(ret, int) and type(ret) is not bool and 0 <= ret <= 255 else None
+                emit(**info)
+            except Exception:
+                pass
+        return action
+    for method in ("InitWithController", "StartProcess", "PerformStep", "CheckForTMS", "HttpInit",
+                   "CompleteInitialization", "TriggerSparkInitializedDelegates"):
+        for phase in ("pre", "post"):
+            kind = sp_read(lambda: getattr(hooks.Type, phase.upper()))
+            if kind is None:
+                continue
+            name, path = "bl2_path_" + method + "_" + phase, prefix + method
+            sp_read(lambda: hooks.add_hook(path, kind, name, observe(method, phase)))
+            if sp_read(lambda: hooks.has_hook(path, kind, name)) is True:
+                installed.append(method + "_" + phase)
+    emit(installed=installed)
+
+
+class TitleRead:
+    """Request only the game's own title file. Do not apply data or mark it complete."""
+    def __init__(self, log):
+        self.log = log
+        self.since = None
+        self.previous = None
+        self.file = None
+
+    def poll(self, spark, provider):
+        base = "OnlineSubsystemSteamworks.OnlineSubsystemSteamworks:"
+        for owner, method, prefix, signature in (
+                (spark, "GetDownloadPatcherFileName", "GearboxFramework.SparkInterfaceImpl:",
+                 [("StrProperty", 1280)]),
+                (provider, "GetTitleFileState", base, [("StrProperty", 0), ("ByteProperty", 1280)]),
+                (provider, "ReadTitleFile", base,
+                 [("ByteProperty", 0), ("StrProperty", 0), ("BoolProperty", 1280)])):
+            desc = sp_read(lambda: getattr(owner, method).func)
+            if sp_read(lambda: str(desc._path_name()) == prefix + method and sp_params(desc) == signature) is not True:
+                self.log(action="sp_title_unknown", method=method)
+                return "unverified_title_api"
+        if self.since is None:
+            self.since = _sp_clock.monotonic()
+            self.file = spark.GetDownloadPatcherFileName()
+            if (type(self.file) is not str or not _sp_re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,126}", self.file)
+                    or ".." in self.file):
+                return "invalid_title"
+        state = provider.GetTitleFileState(self.file)
+        name = sp_read(lambda: sp_label(state.name))
+        done = spark.IsTmsComplete()
+        if (name, done) != self.previous:
+            self.log(action="sp_title_state", state=name, tms=done if type(done) is bool else None)
+            self.previous = name, done
+        if done is True:
+            return "ready"
+        if not hasattr(self, "requested"):
+            self.requested = True
+            if name in ("OERS_NotStarted", "OERS_Failed"):
+                accepted = provider.ReadTitleFile(0, self.file)
+                self.log(action="sp_title_request", accepted=accepted if type(accepted) is bool else None)
+                if accepted is not True:
+                    return "title_not_accepted"
+            elif name not in ("OERS_InProgress", "OERS_Done"):
+                return "unknown_title_state"
+        return "title_timeout" if _sp_clock.monotonic() - self.since > 35 else "waiting"
+
+
 class SparkTrial:
     """One native request with no UI subscribers. Never set game or auth state."""
 
@@ -214,6 +417,7 @@ class SparkTrial:
         self.completed_reads = 0
         self.events = {}
         self.event_rows = 0
+        self.title = None
 
     def finish(self, reason):
         self.phase = reason
@@ -265,6 +469,7 @@ class SparkTrial:
                      "PerformStep", "StartProcess"):
             name = "GearboxFramework.SparkInitializationProcess:" + step
             sp_read(lambda: hooks.add_hook(name, hooks.Type.POST, "bl2_spark_" + step, watch(step)))
+        sp_timeline(self.sdk, lambda **details: self.log(action="sp_timing", **details), lambda: spark)
         return hooks.has_hook(path, hooks.Type.POST, "bl2_spark_observer") is True
 
     def tick(self, world, engine, *, approved, free):
@@ -280,6 +485,17 @@ class SparkTrial:
         enabled = sp_read(lambda: spark.IsSparkEnabled())
         shift = sp_read(lambda: spark.IsShiftEnabled())
         initialized = sp_read(lambda: spark.SparkInitialization is not None)
+        if (self.phase == "waiting" and _sp_os.environ.get("BL2_SPARK_TITLE") == "1"
+                and enabled is False and initialized is False and shift is True):
+            if self.title is None:
+                self.title = TitleRead(self.log)
+                sp_title_trace(self.sdk, lambda **kw: self.log(action="sp_file", **kw))
+            result = self.title.poll(spark, world.Game.OnlineSub)
+            if result == "waiting":
+                return
+            if result != "ready":
+                self.finish(result)
+                return
         state = (enabled, shift, initialized, self.outcome)
         if state != self.previous:
             self.previous = state
@@ -321,3 +537,4 @@ class SparkTrial:
             self.finish("arguments_rejected" if isinstance(exc, (ValueError, TypeError)) else "sdk_error")
             return
         self.log(action="sp_return")
+        self.log(action="sp_structure", **(sp_read(lambda: sp_structure(self.sdk, spark)) or {}))

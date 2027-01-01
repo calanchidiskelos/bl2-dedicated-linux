@@ -214,7 +214,12 @@ def isolated_check(s, steam, game_pid, pins, config_hash):
         raise ValueError("environment")
 
 
-def launch(control, create, *, inspect_offline=False, spark_only=False, spark_private=False, spark_menu=False):
+def launch(control, create, *, inspect_offline=False, spark_only=False, spark_private=False, spark_menu=False,
+           attended=False, title_read=False):
+    if title_read and not spark_only:
+        raise ValueError("environment")
+    if attended and not spark_menu:
+        raise ValueError("environment")
     if sum((spark_only, spark_private, spark_menu)) > 1:
         raise ValueError("environment")
     if (spark_only or spark_private or spark_menu) and (inspect_offline or create or os.environ.get("BL2_INVITE_FRIEND")
@@ -242,6 +247,10 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
     game_files, plan = lab.build(GAME, Path(r"D:\BL2\Input\Save0003.sav"),
                                  Path(r"D:\BL2\Input\willow2-sdk.zip"), "empty")
     overlay, args = private_profile.prepare(game_files, plan, create=create)
+    if attended:
+        if args.count("-unattended") != 1 or args[0] != "server":
+            raise ValueError("environment")
+        args = [v for v in args if v != "-unattended"]
     log = base.profile_root(state) / "WillowGame/Logs/Launch.log"
     trial = base.reuse_copy(root, game_files, control, log)
     obs = trial / "sdk_mods"
@@ -269,6 +278,8 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("BL2_", "PYTHON"))}
         if spark_only:
             env["BL2_SPARK_PROBE"] = "1"
+            if title_read:
+                env["BL2_SPARK_TITLE"] = "1"
         elif spark_private:
             env["BL2_SPARK_PROBE"] = "private"
         elif spark_menu:
@@ -342,11 +353,14 @@ if __name__ == "__main__":
     parser.add_argument("--spark-only", action="store_true")
     parser.add_argument("--spark-private", action="store_true")
     parser.add_argument("--spark-menu", action="store_true")
+    parser.add_argument("--attended", action="store_true")
+    parser.add_argument("--title-read", action="store_true")
     cli = parser.parse_args()
     control = base.ServerControl(cli.control_dir)
     try:
         phase = launch(control, cli.create_private, inspect_offline=cli.inspect_offline, spark_only=cli.spark_only,
-                       spark_private=cli.spark_private, spark_menu=cli.spark_menu)
+                       spark_private=cli.spark_private, spark_menu=cli.spark_menu, attended=cli.attended,
+                       title_read=cli.title_read)
         control.write(phase)
     except Exception as exc:
         # Never copy untrusted exception messages or paths into telemetry.

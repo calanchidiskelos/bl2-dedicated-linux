@@ -18,9 +18,28 @@ La prova ha conservato una sola chiamata a `RefreshDLC(True, False)` in MenuMap 
 
 ## Confrontare il primo passaggio di Spark
 
-La sonda del menu registra i ritorni visibili allo SDK di \`StartProcess\`, \`PerformStep\`, \`CheckForTMS\`, \`HttpInit\`, \`CompleteInitialization\` e \`TriggerSparkInitializedDelegates\`. Si installa prima del primo campione del menu, senza invocare questi metodi. Per ogni metodo conserva la prima osservazione e i cambiamenti del codice di ritorno. Il codice 0 è distinto da un valore sconosciuto. Queste letture aggiuntive sono state verificate su dati sintetici. Il confronto grafico iniziale è precedente alla loro introduzione.
+Il menu e il dedicato usano lo stesso osservatore PRE e POST per sette funzioni. L’osservatore registra la firma, il tempo relativo e la corrispondenza con l’oggetto attivo. Distingue un ritorno booleano falso, un byte di valore zero e un valore assente. Registra le prime otto chiamate per metodo e fase e poi le successive potenze di due fino a 1024.
 
-Nel prossimo confronto controllare gli hook installati nella riga \`api\` con ruolo \`spark_steps\`, poi la sequenza \`events\` del riepilogo. Confrontare il primo ritorno di \`StartProcess\` con \`CurrentStep\`, \`IsInitializing\`, \`IsInitialized\` e \`IsTmsComplete\` in \`menu_periods\`. La lettura dello stato può perdere fasi brevi tra due campioni. Un evento assente non equivale a un ritorno negativo.
+Nel confronto a parità di profilo e configurazione del menu il metodo `InitWithController` aveva `bNewPrimary=True` in entrambi i casi. Gli osservatori hanno verificato l’oggetto attivo e la firma senza argomenti con ritorno booleano. Il menu aveva un controller locale con tre destinatari di notifica. Il dedicato era vuoto.
+
+| Misura | Menu originale | Dedicato in MenuMap |
+|---|---|---|
+| Ritorno di `StartProcess` | `True` | `False` |
+| `Waiting` subito dopo il ritorno | Vero | Falso |
+| Passaggi osservati con `PerformStep` | Da 0 a 5 in circa 5 s | Nessuno |
+| Inizializzazione Spark | Completata, due notifiche osservate | Incompleta dopo 120 s |
+
+Il primo rifiuto osservato precede il viaggio. Il confronto opzionale `--spark-menu --attended` omette il solo parametro `-unattended` dall’avvio dedicato. Anche in quella prova il ritorno è stato falso. Nel primo avvio grafico della serie Spark è arrivato al passo 5 anche se la sessione veniva poi distrutta senza passare allo stato 1.
+
+Per analizzare la cronologia usare `python experiments/windows/lobby_compare.py percorso/al/registro.jsonl` sul registro del menu o sul registro privato del server. Confrontare `spark_timing.registered` e `spark_timing.events`. Il tempo parte dalla prima chiamata rilevata in ciascun processo. I valori di `menu_periods` riguardano il solo menu. Una misura assente non equivale a un ritorno negativo.
+
+## Confronto TMS
+
+Nel secondo avvio grafico, il gioco ha chiesto il nome del file di aggiornamento e ha segnalato il completamento TMS circa 36 ms prima di `InitWithController`. Il processo ha eseguito sei passaggi in circa 4,4 s e le impostazioni di `Game` hanno raggiunto lo stato 1. La sonda non ha visto chiamate a `ReadTitleFile` nel menu. Non è possibile dedurre quale componente abbia letto i dati o se fossero già presenti nella cache.
+
+La modalità sperimentale `--spark-only --title-read` controlla il servizio Steamworks a The Dust. Usa solo il nome restituito dal gioco, dopo averne controllato il formato, e richiede al massimo una lettura. Non applica file e non chiama `SetTmsComplete`. Il server procede con Spark solo in caso di conferma nativa di TMS. La sonda confronta i nomi in memoria e registra soltanto l’esito della corrispondenza.
+
+Nella prova dedicata il servizio ha restituito `OERS_Failed`. Sia il parametro booleano della notifica `OnReadFileComplete` sia il risultato di `ReadTitleFile` erano falsi. La prova si è arrestata prima di una richiesta Spark. Questo risultato riguarda il percorso Steamworks esaminato. Non dimostra che la mancata lettura sia la causa del rifiuto di `StartProcess`.
 
 ## Uso in laboratorio
 
