@@ -204,7 +204,7 @@ def session_diagnostic(row):
 
 
 def isolated_check(s, steam, game_pid, pins, config_hash):
-    """Only for the passive declaration scan on the isolated VM, never for network use."""
+    """Only for inspection and local user trials on the isolated VM."""
     if (pins or config_hash or s["admin"] is not False or s["desktop"] is not True
             or s["private_lab"] is not True or s["steam"] is not True or not steam
             or s["steam_pid"] != steam or not base.cloud_disabled(GAME, s, reuse=True)
@@ -216,7 +216,12 @@ def isolated_check(s, steam, game_pid, pins, config_hash):
 
 def launch(control, create, *, inspect_offline=False, spark_only=False, spark_private=False, spark_menu=False,
            attended=False, title_read=False, startup_files=False, controller_files=False, menu_listener=False,
-           preflight=False, server_login=False):
+           preflight=False, server_login=False, local_user=False, local_menu=False):
+    if local_menu and (not local_user or not spark_only or inspect_offline):
+        raise ValueError("environment")
+    if local_user and (inspect_offline == spark_only or not preflight or server_login or create
+                       or spark_private or spark_menu or title_read or startup_files or controller_files):
+        raise ValueError("environment")
     if server_login and (not preflight or not spark_only or inspect_offline or create):
         raise ValueError("environment")
     if preflight and (not (spark_only or inspect_offline) or title_read or startup_files or create):
@@ -294,6 +299,10 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("BL2_", "PYTHON"))}
         if inspect_offline and preflight:
             env["BL2_SERVICE_INSPECT"] = "1"
+        if local_user:
+            env["BL2_LOCAL_USER"] = "1"
+            if local_menu:
+                env["BL2_LOCAL_MENU"] = "1"
         if server_login:
             env["BL2_SERVER_LOGIN"] = "1"
         if spark_only:
@@ -318,7 +327,7 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
         child = subprocess.Popen([str(exe), *args], cwd=exe.parent, env=env)
         control.pid = child.pid
         control.write("starting")
-        deadline = time.monotonic() + (120 if controller_files else 900)
+        deadline = time.monotonic() + (300 if local_user else 120 if controller_files else 900)
         previous = None
         while child.poll() is None and time.monotonic() < deadline:
             if control.stopping():
@@ -333,6 +342,10 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
                 with out.open("rb") as fp:
                     records = [json.loads(line) for line in fp if line.endswith(b"\n")]
                 samples = [v for v in records if v.get("action") == "sample"]
+                if local_menu and samples:
+                    raise ValueError("unexpected travel")
+                if local_user and any(v.get("action") == "local_finish" for v in records):
+                    return "stopped"
                 if server_login and any(v.get("action") == "server_finish" and v.get("passed") is False
                                         for v in records):
                     return "stopped"
@@ -386,6 +399,10 @@ if __name__ == "__main__":
     parser.add_argument("--caverns-preflight", action="store_true",
                         help="Four-slot world. Use --spark-only or --inspect-offline. Never advertises.")
     parser.add_argument("--inspect-offline", action="store_true")
+    parser.add_argument("--local-user", action="store_true",
+                        help="Caverns test only. One local user without an actor, no online session creation.")
+    parser.add_argument("--local-menu", action="store_true",
+                        help="Use the local user only in the dedicated MenuMap. Stop before map travel.")
     parser.add_argument("--server-login", action="store_true",
                         help="Check native GameInfo login once in the four-slot online preflight")
     parser.add_argument("--spark-only", action="store_true")
@@ -403,7 +420,8 @@ if __name__ == "__main__":
                        spark_private=cli.spark_private, spark_menu=cli.spark_menu, attended=cli.attended,
                        title_read=cli.title_read, startup_files=cli.startup_files,
                        controller_files=cli.controller_files, menu_listener=cli.menu_listener,
-                       preflight=cli.caverns_preflight, server_login=cli.server_login)
+                       preflight=cli.caverns_preflight, server_login=cli.server_login, local_user=cli.local_user,
+                       local_menu=cli.local_menu)
         control.write(phase)
     except Exception as exc:
         # Never copy untrusted exception messages or paths into telemetry.

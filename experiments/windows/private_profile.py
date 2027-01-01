@@ -119,6 +119,19 @@ def prepare(files, plan, *, create=False, preflight=False):
     binding = ("LAN = PrivateSession(unrealsdk, TRAVEL_TARGET, DEST.with_name('private_session.jsonl'), "
                f"campaign_level=50, create={create})")
     changed = text.replace(options, private_options).replace(LAN_BINDING, private + "\n" + binding)
+    if preflight:
+        # A registered LocalPlayer closes the normal empty-server gate. Keep
+        # the diagnostic observer separate from session and travel approval.
+        gate = "        if FIXED_TRAVEL.ready(world,engine):"
+        if changed.count(gate) != 1:
+            raise ValueError("Missing dedicated gate")
+        changed = changed.replace(gate, "        LAN.observe_local_user(world,engine)\n" + gate)
+        menu_gate = "    if (TRAVEL_TARGET is not None and not travel_attempted"
+        if changed.count(menu_gate) != 1:
+            raise ValueError("Missing menu boundary")
+        changed = changed.replace(menu_gate,
+            "    if not travel_attempted and event.endswith(':Timer') and LAN is not None:\n"
+            "        LAN.observe_local_user(world,engine)\n" + menu_gate)
     travel = "        if MAP_START is not None:MAP_START.register()\n        travel_attempted=True"
     if changed.count(travel) != 1 or changed.index(travel) < changed.index("not TRACE.travel_ready(world,engine)"):
         raise ValueError("Unexpected travel boundary")

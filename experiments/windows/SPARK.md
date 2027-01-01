@@ -1,6 +1,6 @@
 # Spark e lobby private sul dedicato Windows
 
-**Stato del collaudo del 1° gennaio 2027** — The Dust funziona in LAN. La richiesta di inizializzazione di Spark parte con zero giocatori locali. La prova online si ferma prima della conferma di inizializzazione. Ingresso da GeForce NOW e proiettili visibili dall’ospite restano da verificare.
+**Stato del collaudo del 1° gennaio 2027** — The Dust e Caustic Caverns funzionano in LAN. Su Caustic Caverns il dedicato registra per breve tempo un utente locale senza personaggio. La registrazione si perde prima dell’autenticazione SHiFT. La pubblicazione, l’ingresso da GeForce NOW e gli spari visti dall’ospite restano da verificare.
 
 ## Cosa ha mostrato il confronto
 
@@ -208,6 +208,56 @@ il browser dei server e la lobby Steam sono percorsi distinti. Resta da
 verificare con Gearbox se questa versione di BL2 esponga un ingresso SHiFT
 senza controller locale. Non si può dedurre un limite definitivo del gioco
 dalla sola documentazione del motore.
+
+## Utente locale nel processo dedicato
+
+L’obiettivo è usare l’account Steam dello slot zero per SHiFT senza un client
+grafico e senza riservare un posto all’host. Il profilo `caverns4` sceglie
+`Caverns_P` prima dell’avvio. Il caricamento tecnico passa da MenuMap e Loader.
+Nessun personaggio deve raggiungere la mappa attraverso la campagna.
+
+La sonda ha trovato 197 dichiarazioni di funzioni nel dedicato
+sia prima della partenza sia a destinazione. In entrambe le fasi il motore
+conosce la classe del giocatore locale. All’inizio non risultano istanze di
+`LocalPlayer`, controller o viewport. Questo è coerente con il
+[modello di rete di UE3](https://docs.unrealengine.com/udk/Three/NetworkingOverview.html).
+La [firma di CreatePlayer in UE3](https://greatemerald.eu/uncodex/UT3/engine/gameviewportclient.html)
+è servita come riferimento. Il laboratorio controlla la firma effettiva di BL2.
+
+La sonda costruisce un solo oggetto `WillowGameViewportClient` in memoria.
+Chiama una volta `CreatePlayer` con `bSpawnActor=False`. Lascia invariati
+`GameViewport`, gli stati di accesso e le decisioni del servizio. Soltanto
+il gioco gestisce l’elenco `GamePlayers`. Il programma richiede tre controlli
+positivi intervallati nel tempo, processo dedicato, zero personaggi e zero
+sessioni. Il ramo di prova non ha accesso alla creazione di partite.
+
+| Prova nella VM | Evidenza |
+|---|---|
+| VM isolata a Caustic Caverns | A 0,025 s dalla chiamata c’era un utente registrato. A 2,887 s l’oggetto esisteva ancora ma era scollegato. Sono gli istanti delle due letture. Il momento esatto della rimozione è sconosciuto. La sonda ha registrato `user_detached`. |
+| Steam online a Caustic Caverns | Il login di piattaforma è valido. Al ritorno della chiamata si trova un utente locale, senza attore né controller, con `NetMode=1`, zero giocatori e zero identità replicate. Al controllo successivo la registrazione è persa. |
+| Steam online in MenuMap | Stesso esito prima di qualsiasi viaggio. L’oggetto esiste ancora, ma non figura in `GamePlayers` e ha perso il riferimento al viewport. Nessuna chiamata osservata dai due hook di rimozione. Il componente che lo ha scollegato rimane da identificare. |
+| Controller completo in MenuMap | In una versione sperimentale scartata il login del motore ha prodotto un’identità replicata ed è seguito un arresto anomalo del processo. Questa variante è esclusa dal codice pubblicato. |
+
+Il problema si riproduce anche a rete isolata. La sonda ferma il processo
+di prova alla perdita dell’utente. Non c’è un verdetto
+di rifiuto di SHiFT. La richiesta Spark di questo percorso richiede che
+la registrazione sia ancora valida. Il limite di quattro giocatori nel
+mondo vuoto non dimostra l’esistenza di quattro posti pubblici su SHiFT.
+
+### Ripetere le verifiche nel laboratorio
+
+Aggiungere le opzioni a `run_private.py` con una nuova cartella di controllo
+e le verifiche di isolamento o di profilo online già previste dal supervisore.
+
+| Opzioni | Scopo |
+|---|---|
+| `--inspect-offline --caverns-preflight --local-user` | Controllare la permanenza dell’utente a Caustic Caverns senza rete. |
+| `--spark-only --caverns-preflight --local-user` | Ripetere il controllo con Steam online. Consentire una richiesta Spark solo con l’utente ancora registrato. |
+| `--spark-only --caverns-preflight --local-user --local-menu` | Eseguire la prova solo in MenuMap, con viaggio bloccato. |
+
+I risultati sono negli eventi `local_step`, `local_registered`, `local_check`
+e `local_finish`. Il profilo non usa credenziali sulla riga di comando, non
+carica un personaggio e non modifica il normale avvio LAN.
 
 ## Verifica senza gioco
 

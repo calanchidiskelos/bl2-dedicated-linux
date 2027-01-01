@@ -84,6 +84,29 @@ _PATCHER = "Engine.IniLocPatcher"
 _SPARK_IMPL = "GearboxFramework.SparkInterfaceImpl"
 
 
+def _sp_local_context(sdk, engine):
+    """Distinguish a class declaration from an actual local player or viewport."""
+    def instances(kind):
+        return [obj for obj in sdk.find_all(kind, exact=False)
+                if not str(obj.Name).startswith("Default__") and obj != obj.Class.ClassDefaultObject]
+
+    def count(kind):
+        return sp_read(lambda: len(instances(kind)))
+
+    def viewport():
+        target = engine.GameViewport
+        if target is None:
+            return False
+        return any(obj == target for obj in instances("Engine.GameViewportClient"))
+
+    return dict(registered=len(engine.GamePlayers),
+                players=count("Engine.LocalPlayer"), controllers=count("Engine.PlayerController"),
+                viewports=count("Engine.GameViewportClient"),
+                viewport_assigned=sp_read(lambda: engine.GameViewport is not None),
+                viewport_live=sp_read(viewport),
+                player_class=sp_read(lambda: engine.LocalPlayerClass is not None))
+
+
 def sp_service_routes(sdk, world, engine):
     """Offline inventory of compiled service declarations. Never call a login method."""
     if (int(world.NetMode) != 1 or len(engine.GamePlayers) or world.Game.NumPlayers
@@ -93,13 +116,16 @@ def sp_service_routes(sdk, world, engine):
         r"Spark|Leviathan|GameServer|Dedicated|ServerAuth|OnlineAuth|OnlineSubsystem|"
         r"OnlinePlayerInterface|OnlineGameInterface|OnlineLobbyInterface|OnlineSystemInterface|"
         r"^Willow(?:GameEngine|GameInfo|CoopGameInfo|Globals|PlayerController|GFxMoviePressStart)$|"
-        r"^(?:Engine|GameEngine|GameInfo|Controller|PlayerController|IniLocPatcher)$", _sp_re.I)
+        r"^(?:Engine|GameEngine|GameInfo|Controller|PlayerController|IniLocPatcher|Player)$|"
+        r"LocalPlayer$|GameViewportClient$|^GamePlayers?$|^UIInteraction$", _sp_re.I)
     methods = _sp_re.compile(
         r"Login|LogOn|LoggedIn|SignIn|SignedIn|Dedicated|GameServer|ServerAuth|Authenticate|"
         r"AuthServer|AuthGame|InitOnline|OnlineInit|RegisterServer|StartServer|TMS|DownloadPatch|"
         r"InitWithController|SparkInit|StartProcess|InitSpark|PatcherFile|StartOnlineGame|"
         r"InitServer|CreateServer|RegisterHost|^GetControllerId$|^GetLocalPlayer|^IsLocal|"
-        r"^IsPrimary|^AutoLogin|^IsServer|^GetOnlineSubsystem|^GetPlayerInterface", _sp_re.I)
+        r"^IsPrimary|^AutoLogin|^IsServer|^GetOnlineSubsystem|^GetPlayerInterface|"
+        r"^(?:Create|Add|Remove|Set|Find|Register|Unregister|Init|Get)(?:Initial|Local|Game|Primary)?Player$|"
+        r"LocalPlayer|GameViewport|^SpawnPlayActor$|^SetControllerId$|^GetPlayerControllerFromId$", _sp_re.I)
     # Never export fields, argument names, values, object paths, account material
     # or generic third-party/mod classes. File size limits apply independently.
     omit = _sp_re.compile(r"password|ticket|secret|token|credential|uniqueid|authkey", _sp_re.I)
@@ -135,7 +161,155 @@ def sp_service_routes(sdk, world, engine):
             break
         found[route] = dict(static=sp_read(lambda: bool(int(fn.FunctionFlags) & 0x2000)),
                             params=sp_read(lambda: sp_params(fn)))
-    return dict(services=services, functions=found, truncated=truncated)
+    return dict(services=services, functions=found, truncated=truncated,
+                local_context=_sp_local_context(sdk, engine))
+
+
+class LocalUserTrial:
+    """One headless CreatePlayer request. A disposable process owns its lifetime."""
+    viewport_type = "WillowGame.WillowGameViewportClient"
+    target_map = "caverns_p"
+    shape = [("IntProperty", 0), ("StrProperty", 256), ("BoolProperty", 0), ("ObjectProperty", 1280)]
+
+    def __init__(self, sdk, log):
+        self.sdk, self.log = sdk, log
+        self.sent = self.done = False
+        self.view = self.user = None
+        self.spark_test = None
+        self.next = 0
+        self.samples = 0
+        self.started = None
+
+    def finish(self, result):
+        if not self.done:
+            self.done = True
+            self.log(action="local_finish", result=result)
+
+    @classmethod
+    def empty(cls, world, engine):
+        return (int(world.NetMode) == 1 and str(world._path_name()).split(".")[0].lower() == cls.target_map
+                and engine.GameViewport is None and not world.bStartup and world.bBegunPlay
+                and not len(world.PreparingLevelNames) and world.Game.MaxPlayers == 4
+                and world.Game.NumPlayers == 0 and not len(world.GRI.PRIArray)
+                and len(world.Game.OnlineSub.Sessions) == 0)
+
+    def verify(self, world, engine):
+        info = _sp_local_context(self.sdk, engine)
+        game = world.Game
+        self.samples += 1
+        self.log(action="local_check", details=info, net=int(world.NetMode), players=int(game.NumPlayers),
+                 sample=self.samples, elapsed=round(_sp_clock.monotonic() - self.started, 3),
+                 capacity=int(game.MaxPlayers), roster=len(world.GRI.PRIArray), sessions=len(game.OnlineSub.Sessions),
+                 actor=sp_read(lambda: self.user.Actor is not None),
+                 assigned=sp_read(lambda: self.user.ViewportClient == self.view),
+                 primary=sp_read(lambda: self.user.ControllerId == 0))
+        return (self.empty(world, engine) and info["players"] == info["registered"] == 1
+                and info["viewports"] == 1 and info["controllers"] == 0
+                and self.user == engine.GamePlayers[0] and self.user.Outer == engine
+                and self.user.Actor is None and self.user.ViewportClient == self.view
+                and self.user.ControllerId == 0)
+
+    def watch_removal(self):
+        hooks = self.sdk.hooks
+        def observer(key):
+            def callback(obj, _args, _ret, _fn):
+                if not self.done and obj == self.view:
+                    sp_read(lambda: self.log(action="local_removal", method=key))
+            return callback
+        active = []
+        for name in ("RemovePlayer", "RemoveLocalPlayer"):
+            fn = getattr(self.view, name).func
+            route = str(fn._path_name())
+            if route not in (self.viewport_type + ":" + name, "Engine.GameViewportClient:" + name):
+                continue
+            label = "bl2_local_" + name
+            hooks.add_hook(route, hooks.Type.PRE, label, observer(name))
+            if hooks.has_hook(route, hooks.Type.PRE, label) is True:
+                active.append(name)
+        return active
+
+    def start(self, world, engine, *, online=False):
+        if self.sent:
+            return
+        self.sent = True
+        stage = "context"
+        try:
+            if (not self.empty(world, engine) or len(engine.GamePlayers)
+                    or engine.LocalPlayerClass is None):
+                return self.finish(stage)
+            info = _sp_local_context(self.sdk, engine)
+            if not info["players"] == info["viewports"] == info["controllers"] == 0:
+                return self.finish("occupied")
+            stage = "class"
+            cls = self.sdk.find_class(self.viewport_type)
+            if engine.GameViewportClientClass != cls:
+                return self.finish(stage)
+            stage = "signature"
+            fn = cls.ClassDefaultObject.CreatePlayer.func
+            if (str(fn._path_name()) != self.viewport_type + ":CreatePlayer" or sp_params(fn) != self.shape
+                    or [str(p.Name) for p in fn._properties() if int(p.PropertyFlags) & 128][:3]
+                    != ["ControllerId", "OutError", "bSpawnActor"]):
+                return self.finish(stage)
+            # Use a new engine-owned service object. Never assign GameViewport,
+            # write GamePlayers, open a window or set login state.
+            stage = "view"
+            self.log(action="local_step", stage=stage)
+            self.view = self.sdk.construct_object(cls, engine)
+            if (self.view is None or self.view == cls.ClassDefaultObject or self.view.Class != cls
+                    or self.view.Outer != engine or self.view.CreatePlayer.func != fn
+                    or not self.empty(world, engine) or len(engine.GamePlayers)):
+                return self.finish(stage)
+            stage = "create"
+            self.log(action="local_step", stage=stage, watchers=sp_read(self.watch_removal))
+            answer = self.view.CreatePlayer(0, "", False)
+            stage = "response"
+            if not isinstance(answer, tuple) or len(answer) != 2 or answer[0] is None or answer[1] != "":
+                return self.finish(stage)
+            self.user = answer[0]
+            self.started = _sp_clock.monotonic()
+            self.next = self.started + 1
+            stage = "verify"
+            if not self.verify(world, engine):
+                return self.finish(stage)
+            if online:
+                self.spark_test = SparkTrial(self.sdk, self.log, capacity=4, local_trial=self)
+            self.log(action="local_registered")
+        except Exception:
+            self.finish(stage)
+
+    def poll(self, world, engine, login, vacant):
+        test = self.spark_test
+        if self.done or self.started is None or _sp_clock.monotonic() < self.next:
+            return
+        self.next = _sp_clock.monotonic() + 2
+        try:
+            if not self.verify(world, engine):
+                if not len(engine.GamePlayers) and self.user.ViewportClient is None:
+                    return self.finish("user_detached")
+                return self.finish("context_changed")
+            if vacant is not True or test is not None and login is not True:
+                return self.finish("context_changed")
+            if self.samples < 3:
+                return
+            if test is None:
+                return self.finish("registered_without_actor")
+            service = engine.SparkInterface
+            signed = ServerLogin.account(service, "IsGearboxAccountSignedIn")
+            authenticated = ServerLogin.account(service, "IsGearboxAccountAuthenticated")
+            self.log(action="local_account", steam=login, signed=signed, authenticated=authenticated,
+                     tms=sp_read(lambda: service.IsTmsComplete() is True))
+            test.tick(world, engine, approved=True, free=True)
+            if test.phase == "initialized":
+                self.finish("authenticated" if signed is True and authenticated is True else "account_unconfirmed")
+            elif test.phase != "pending":
+                self.finish("spark_incomplete")
+        except Exception:
+            self.finish("inspection_error")
+
+
+class MenuUserTrial(LocalUserTrial):
+    """Same actorless request at the final MenuMap boundary. No map travel."""
+    target_map = "menumap"
 
 
 class ServerLogin:
@@ -1012,10 +1186,11 @@ class ControllerFiles:
 class SparkTrial:
     """One native request with no UI subscribers. Never set game or auth state."""
 
-    def __init__(self, sdk, log, *, capacity=1):
+    def __init__(self, sdk, log, *, capacity=1, local_trial=None):
         if type(capacity) is not int or capacity not in (1, 4):
             raise ValueError("Invalid Spark trial capacity")
         self.capacity = capacity
+        self.local_trial = local_trial
         self.sdk, self.log = sdk, log
         self.phase = "waiting"
         self.outcome = None
@@ -1038,7 +1213,7 @@ class SparkTrial:
 
     def private_probe_allowed(self, engine):
         # No local activation flag alone can authorize session creation.
-        if (not self.sent or self.phase != "initialized" or self.completed_reads < 2
+        if (self.local_trial is not None or not self.sent or self.phase != "initialized" or self.completed_reads < 2
                 or self.outcome is not None and not self.outcome.lower().endswith("_success")):
             return False
         spark = engine.SparkInterface
@@ -1087,8 +1262,12 @@ class SparkTrial:
     def tick(self, world, engine, *, approved, free):
         if self.phase not in ("waiting", "pending"):
             return
+        local = self.local_trial
         if not (approved is True and free is True and int(world.NetMode) == 1
-                and len(engine.GamePlayers) == 0 and int(world.Game.NumPlayers) == 0
+                and len(engine.GamePlayers) == int(local is not None) and int(world.Game.NumPlayers) == 0
+                and (local is None or (self.capacity == 4 and local.spark_test is self and not local.done
+                     and local.user == engine.GamePlayers[0] and local.user.Actor is None
+                     and local.user.ControllerId == 0 and local.empty(world, engine)))
                 and int(world.Game.MaxPlayers) == self.capacity):
             if self.phase == "pending" or self.startup is not None:
                 self.finish("context_changed")
@@ -1164,7 +1343,7 @@ class SparkTrial:
         self.phase, self.since, self.sent = "pending", _sp_clock.monotonic(), True
         self.log(action="sp_setup", patchers=sp_read(lambda: sum(1 for obj in self.sdk.find_all("Engine.IniLocPatcher")
                                                                   if not str(obj.Name).startswith("Default__"))))
-        self.log(action="sp_request", primary=True, local=0, subscribers=0)
+        self.log(action="sp_request", primary=True, local=len(engine.GamePlayers), subscribers=0)
         try:
             # Slot zero has a native online login. The UI delegate parameters
             # are unbound. Do not remove any existing native service listeners.

@@ -195,6 +195,13 @@ class PrivateSession(LanSession):
         self.invite = None
         self.menu_seen = False
         self.server_login = None
+        self.local_trial = None
+        if (not create and target.lower() == "caverns_p" and os.environ.get("BL2_LOCAL_USER") == "1"
+                and ((os.environ.get("BL2_SERVICE_INSPECT") == "1" and not os.environ.get("BL2_SPARK_PROBE"))
+                     or (os.environ.get("BL2_SPARK_PROBE") == "1" and not os.environ.get("BL2_SERVICE_INSPECT")))
+                and not os.environ.get("BL2_SERVER_LOGIN")):
+            menu_user = os.environ.get("BL2_LOCAL_MENU") == "1"
+            self.local_trial = (MenuUserTrial if menu_user else LocalUserTrial)(self.sdk, self.log)
         if (not create and target.lower() == "caverns_p" and
                 os.environ.get("BL2_SERVER_LOGIN") == "1"):
             self.server_login = ServerLogin(self.sdk, self.log)
@@ -289,7 +296,21 @@ class PrivateSession(LanSession):
             and engine.DLCManager.NeedsCompatibilityPack() is False)) is True
 
     def release_menu(self, world, engine):
-        """A temporary controller may acquire a PRI. Never let it travel."""
+        """Never travel with a diagnostic user or a temporary controller."""
+        if os.environ.get("BL2_LOCAL_MENU") == "1":
+            trial = self.local_trial
+            if trial is not None and not trial.sent and os.environ.get("BL2_SPARK_PROBE") == "1":
+                try:
+                    sub = world.Game.OnlineSub
+                    api = world.Game.GameInterface or sub.GameInterface
+                    status, state, current = _private_session_state(api, "Game")
+                    if (current is None and status in ("absent", "no_settings")
+                            and _online_code(api.CurrentGameState) == 0 and not len(sub.Sessions)
+                            and _private_login(sub.PlayerInterface) is True):
+                        trial.start(world, engine, online=True)
+                except Exception:
+                    trial.finish("menu_error")
+            return False
         decision = self.menu_probe(world, engine)
         if os.environ.get("BL2_SPARK_CONTROLLER") == "1":
             return False
@@ -338,6 +359,20 @@ class PrivateSession(LanSession):
         except Exception:
             self.spark_test.finish("menu_error")
 
+    def observe_local_user(self, world, engine):
+        trial = self.local_trial
+        if trial is None or not trial.sent:
+            return
+        try:
+            sub = world.Game.OnlineSub
+            api = world.Game.GameInterface or sub.GameInterface
+            status, state, current = _private_session_state(api, "Game")
+            vacant = (current is None and status in ("absent", "no_settings")
+                      and _online_code(api.CurrentGameState) == 0 and not len(sub.Sessions))
+            trial.poll(world, engine, _private_login(sub.PlayerInterface), vacant)
+        except Exception:
+            trial.finish("inspection_error")
+
     def observe(self, world, engine):
         now = maybe(lambda: float(world.TimeSeconds))
         if (self.samples >= 180 or now is None or not math.isfinite(now) or now < 2 or now < self.last + 3
@@ -366,7 +401,7 @@ class PrivateSession(LanSession):
         eligible = self._ready(world, engine)
         self.empty_checks = self.empty_checks + 1 if status == "no_settings" and eligible and login is True else 0
         vacant = (status == "absent" and state == 0) or self.empty_checks >= 2
-        spark_mode = os.environ.get("BL2_SPARK_PROBE")
+        spark_mode = None if self.local_trial is not None else os.environ.get("BL2_SPARK_PROBE")
         if self.server_login is not None:
             approved = False
             try:
@@ -429,6 +464,11 @@ class PrivateSession(LanSession):
                                  and not len(world.GRI.PRIArray)),
                      login=login, eligible=eligible, vacant=vacant,
                      spark_ready=maybe(lambda: self.spark_test.private_probe_allowed(engine)) is True)
+            if (self.local_trial is not None and eligible and now >= 12 and current is None
+                    and status in ("no_settings", "absent") and native == 0):
+                online = os.environ.get("BL2_SPARK_PROBE") == "1"
+                if not online or login is True:
+                    self.local_trial.start(world, engine, online=online)
             return
         if self.create and self.readbacks in (2, 6, 12, 30, 45):
             self.log(action="transport", resolved=_private_transport(interface, key),

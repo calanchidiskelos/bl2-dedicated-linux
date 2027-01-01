@@ -6,7 +6,7 @@ from types import SimpleNamespace as Record
 import unittest
 from unittest.mock import Mock, patch
 
-from experiments.windows import run_private as runner, spark_path as sp
+from experiments.windows import private_session, run_private as runner, spark_path as sp
 
 
 SECRET = "PRIVATE_VALUE"
@@ -20,6 +20,134 @@ def declaration(path, fields=()):
 def prop(name, kind, flags=128, **extra):
     return Record(Name=name, Class=Record(Name=kind), PropertyFlags=flags,
                   DefaultValue=SECRET, **extra)
+
+
+class LocalUserTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = []
+        self.world = Record(NetMode=1, _path_name=lambda: "Caverns_P.TheWorld", bStartup=False,
+                            bBegunPlay=True, PreparingLevelNames=[], GRI=Record(PRIArray=[]),
+                            Game=Record(NumPlayers=0, MaxPlayers=4, OnlineSub=Record(Sessions=[])))
+        self.fn = declaration(sp.LocalUserTrial.viewport_type + ":CreatePlayer",
+                              [prop("ControllerId", "IntProperty"), prop("OutError", "StrProperty", 384),
+                               prop("bSpawnActor", "BoolProperty"), prop("ReturnValue", "ObjectProperty", 1408)])
+        self.cls = Record(ClassDefaultObject=Record(Name="Default__View", CreatePlayer=Mock(func=self.fn)))
+        self.engine = Record(GamePlayers=[], GameViewport=None, LocalPlayerClass=object(),
+                             GameViewportClientClass=self.cls)
+        self.view = Record(Name=SECRET, Class=self.cls, Outer=self.engine, CreatePlayer=Mock(func=self.fn))
+        self.user = Record(Name=SECRET, Class=Record(ClassDefaultObject=None), Actor=None, Outer=self.engine,
+                           ControllerId=0, ViewportClient=self.view)
+        def create(slot, error, spawn):
+            self.engine.GamePlayers.append(self.user)
+            return self.user, ""
+        self.view.CreatePlayer.side_effect = create
+        def instances(kind, exact):
+            if kind == "Engine.LocalPlayer":
+                return self.engine.GamePlayers
+            return [self.view] if kind == "Engine.GameViewportClient" and self.sdk.construct_object.called else []
+        self.sdk = Record(find_all=instances, find_class=Mock(return_value=self.cls),
+                          construct_object=Mock(return_value=self.view))
+        self.trial = sp.LocalUserTrial(self.sdk, lambda **kw: self.rows.append(kw))
+
+    def test_registered_without_actor(self):
+        with patch.object(sp._sp_clock, "monotonic", return_value=100.0) as clock:
+            self.trial.start(self.world, self.engine)
+            self.trial.start(self.world, self.engine)
+            self.assertFalse(self.trial.done)
+            clock.return_value += 1
+            self.trial.poll(self.world, self.engine, False, True)
+            self.trial.poll(self.world, self.engine, False, True)
+            self.assertFalse(self.trial.done)
+            clock.return_value += 2
+            self.trial.poll(self.world, self.engine, False, True)
+        self.assertEqual(self.trial.samples, 3)
+        self.view.CreatePlayer.assert_called_once_with(0, "", False)
+        self.cls.ClassDefaultObject.CreatePlayer.assert_not_called()
+        self.assertEqual(self.rows[-1]["result"], "registered_without_actor")
+        self.assertIsNone(self.engine.GameViewport)
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+    def test_requires_an_empty_dedicated(self):
+        self.world.GRI.PRIArray = [object()]
+        self.trial.start(self.world, self.engine)
+        self.sdk.construct_object.assert_not_called()
+        self.assertEqual(self.rows[-1]["result"], "context")
+
+    def test_actor_is_not_a_valid_result(self):
+        self.user.Actor = object()
+        self.trial.start(self.world, self.engine)
+        self.assertEqual(self.rows[-1]["result"], "verify")
+
+    def test_menu_user_does_not_spawn_a_controller_or_survive_removal(self):
+        trial = sp.MenuUserTrial(self.sdk, self.trial.log)
+        trial.start(self.world, self.engine, online=True)
+        self.sdk.construct_object.assert_not_called()
+        self.world._path_name = lambda: "MenuMap.TheWorld"
+        trial = sp.MenuUserTrial(self.sdk, self.trial.log)
+        trial.start(self.world, self.engine, online=True)
+        self.view.CreatePlayer.assert_called_once_with(0, "", False)
+        self.assertFalse(trial.done)
+        self.engine.GamePlayers.clear()
+        self.user.ViewportClient = None
+        trial.next = 0
+        with patch.object(trial.spark_test, "tick") as tick:
+            trial.poll(self.world, self.engine, True, True)
+            tick.assert_not_called()
+        self.assertEqual(self.rows[-1]["result"], "user_detached")
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+    def test_menu_user_is_never_an_independent_mode(self):
+        with patch.object(runner.base, "snapshot") as offline, patch.object(runner, "snapshot") as online:
+            for kwargs in (dict(inspect_offline=True, local_user=True), dict(spark_only=True)):
+                with self.assertRaises(ValueError):
+                    runner.launch(None, False, local_menu=True, preflight=True, **kwargs)
+            offline.assert_not_called()
+            online.assert_not_called()
+
+    def test_menu_boundary_stays_closed_even_for_a_signed_in_steam_user(self):
+        trial = Record(sent=False, start=Mock(), finish=Mock())
+        probe = Record(local_trial=trial, menu_probe=Mock())
+        api = Record(CurrentGameState=0, GetGameSettings=lambda key: None)
+        sub = self.world.Game.OnlineSub
+        sub.PlayerInterface = Record(GetLoginStatus=lambda slot: "LS_LoggedIn", IsLoggedIn=lambda slot: True)
+        self.world.Game.GameInterface = api
+        with patch.dict(os.environ, {"BL2_LOCAL_MENU": "1", "BL2_SPARK_PROBE": "1"}), patch.object(
+                private_session, "_private_session_state", return_value=("no_settings", None, None)):
+            self.assertFalse(private_session.PrivateSession.release_menu(probe, self.world, self.engine))
+            trial.sent = True
+            self.assertFalse(private_session.PrivateSession.release_menu(probe, self.world, self.engine))
+        trial.start.assert_called_once_with(self.world, self.engine, online=True)
+        trial.finish.assert_not_called()
+        probe.menu_probe.assert_not_called()
+
+    def test_never_log_engine_error_or_repeat(self):
+        self.view.CreatePlayer.side_effect = ValueError(SECRET)
+        self.trial.start(self.world, self.engine)
+        self.trial.start(self.world, self.engine)
+        self.view.CreatePlayer.assert_called_once()
+        self.assertEqual(self.rows[-1]["result"], "create")
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+    def test_online_trial_cannot_open_a_session_or_ignore_a_join(self):
+        self.trial.start(self.world, self.engine, online=True)
+        self.assertFalse(self.trial.done)
+        spark = self.trial.spark_test
+        spark.sent, spark.phase, spark.completed_reads = True, "initialized", 3
+        self.assertFalse(spark.private_probe_allowed(self.engine))
+        self.world.Game.NumPlayers = 1
+        self.trial.next = 0
+        self.trial.poll(self.world, self.engine, True, True)
+        self.assertEqual(self.rows[-1]["result"], "context_changed")
+
+    def test_reject_incompatible_modes(self):
+        with patch.object(runner.base, "snapshot") as offline, patch.object(runner, "snapshot") as online:
+            for kwargs in (dict(create=True), dict(create=False, inspect_offline=True),
+                           dict(create=False, preflight=True, spark_only=True, server_login=True),
+                           dict(create=False, preflight=True, inspect_offline=True, spark_menu=True)):
+                with self.assertRaises(ValueError):
+                    runner.launch(None, local_user=True, **kwargs)
+            offline.assert_not_called()
+            online.assert_not_called()
 
 
 class ServerLoginTests(unittest.TestCase):
@@ -125,6 +253,43 @@ class SparkPathTests(unittest.TestCase):
         self.assertEqual(set(data["services"]), {"subsystem"})
         self.assertNotIn(SECRET, json.dumps(data))
         sub.GetLoginStatus.assert_not_called()
+
+    def test_local_class_declarations_are_not_a_live_viewport(self):
+        create = declaration("Engine.GameViewportClient:CreatePlayer",
+                             [prop(SECRET, "IntProperty"), prop(SECRET, "StrProperty", 384),
+                              prop(SECRET, "BoolProperty"), prop(SECRET, "ObjectProperty", 1408)])
+        add = declaration("WillowGame.WillowGameEngine:AddLocalPlayer")
+        extra = declaration("UserMods.GameViewportClient:CreatePlayer")
+        default = Record(Name="Default__WillowGameViewportClient", CreatePlayer=Mock())
+        def find_all(kind, exact=True):
+            return [create, add, extra] if kind == "Core.Function" else [default]
+        engine = Record(GamePlayers=[], GameViewport=None, LocalPlayerClass=object())
+        world = Record(NetMode=1, GRI=Record(PRIArray=[]), Game=Record(MaxPlayers=4, NumPlayers=0))
+        data = sp.sp_service_routes(Record(find_all=find_all), world, engine)
+        self.assertEqual(set(data["functions"]), {create._path_name(), add._path_name()})
+        self.assertEqual(data["local_context"], dict(registered=0, players=0, controllers=0,
+                         viewports=0, viewport_assigned=False, viewport_live=False, player_class=True))
+        default.CreatePlayer.assert_not_called()
+        self.assertNotIn(SECRET, json.dumps(data))
+
+    def test_live_viewport_and_read_errors_are_distinct(self):
+        viewport = Record(Name=SECRET, Class=Record(ClassDefaultObject=None), CreatePlayer=Mock())
+        engine = Record(GamePlayers=[], GameViewport=viewport)
+        def find_all(kind, exact=True):
+            self.assertFalse(exact)
+            if kind == "Engine.LocalPlayer":
+                raise ValueError(SECRET)
+            return [viewport] if kind == "Engine.GameViewportClient" else []
+        sdk = Record(find_all=find_all)
+        result = sp._sp_local_context(sdk, engine)
+        self.assertTrue(result["viewport_live"])
+        self.assertEqual(result["viewports"], 1)
+        self.assertIsNone(result["players"])
+        self.assertIsNone(result["player_class"])
+        del engine.GameViewport
+        self.assertIsNone(sp._sp_local_context(sdk, engine)["viewport_live"])
+        viewport.CreatePlayer.assert_not_called()
+        self.assertNotIn(SECRET, json.dumps(result))
 
     def test_inventory_cannot_be_combined_with_login_or_session_creation(self):
         with patch.object(runner.base, "snapshot") as offline, patch.object(runner, "snapshot") as online:
