@@ -43,7 +43,7 @@ STEP_HOOKS = ("StartProcess", "PerformStep", "CheckForTMS", "HttpInit",
 
 def spark_info(obj):
     out = dict(instance=obj is not None, init=read(lambda: obj.SparkInitialization is not None))
-    for k in ("IsSparkEnabled", "IsShiftEnabled"):
+    for k in ("IsSparkEnabled", "IsShiftEnabled", "IsTmsComplete"):
         result = read(lambda: getattr(obj, k)())
         if type(result) is bool:
             out[k] = result
@@ -242,6 +242,8 @@ class LobbyProbe:
         self.log(event="api", role="spark_steps", methods=installed)
 
     def install(self):
+        if "sp_press_trace" in globals():
+            read(lambda: sp_press_trace(self.sdk, lambda **kw: self.log(event="sp_press", **kw)))
         if "sp_title_trace" in globals():
             read(lambda: sp_title_trace(self.sdk, lambda **kw: self.log(event="sp_title", **kw)))
         if "sp_timeline" in globals():

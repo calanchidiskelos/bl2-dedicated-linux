@@ -78,6 +78,131 @@ def spark_path(sdk, engine):
                 locals=sp_read(lambda: len(engine.GamePlayers)))
 
 
+_PRESS = "WillowGame.WillowGFxMoviePressStart"
+_CONTROLLER = "WillowGame.WillowPlayerController"
+_PATCHER = "Engine.IniLocPatcher"
+_SPARK_IMPL = "GearboxFramework.SparkInterfaceImpl"
+_PRESS_ROUTES = {
+    _CONTROLLER: ("DownloadPatcherFiles", "DownloadPatcherFilesComplete", "HandleDownloadPatcherFileResponse",
+                  "OnDownloadedPatcherFile", "OnDownloadPatcherFilesComplete", "AddDownloadPatcherFilesCompleteDelegate",
+                  "ClearDownloadPatcherFilesCompleteDelegate"),
+    _PRESS: ("BeginStartupProcess", "PerformStartupStep", "GotoNextStartupStep",
+             "DoDlcEnumeration", "DlcRefreshComplete", "DlcRefreshCompleteFromBusy",
+             "DownloadPatcherFiles", "PatcherDownloadProcessComplete", "DoSparkAuthentication",
+             "SessionCreationComplete", "CreateSession", "ContinueToMenu"),
+    _SPARK_IMPL: ("GetDownloadPatcherFileName", "SetTmsComplete", "StartSparkInitialization",
+                  "IssueSparkRequest", "IssueSparkStringRequest", "OnSparkRequestComplete"),
+    _PATCHER: ("Init", "AddFileToDownload", "DownloadFiles", "AddReadFileDelegate", "ClearReadFileDelegate",
+               "OnReadFileComplete", "OnReadTitleFileComplete", "ProcessIniLocFile"),
+    "OnlineSubsystemSteamworks.OnlineSubsystemSteamworks": ("ReadTitleFile", "OnReadTitleFileComplete",
+                                                           "GetTitleFileState", "GetTitleFileContents"),
+}
+
+
+def sp_tms_info(sdk):
+    """Report only class names, counts and declarations of the startup components."""
+    inventory = {}
+    for kind in (_PRESS, _PATCHER, _SPARK_IMPL, _CONTROLLER):
+        counts = {}
+        objects = sp_read(lambda: sdk.find_all(kind, exact=False))
+        if objects is None:
+            inventory[kind] = None
+            continue
+        for obj in objects:
+            if str(obj.Name).startswith("Default__"):
+                continue
+            name = sp_label(obj.Class.Name)
+            if name:
+                counts[name] = counts.get(name, 0) + 1
+        inventory[kind] = counts
+    methods = {}
+    for fn in sdk.find_all("Core.Function"):
+        method = sp_read(lambda: str(fn.Name))
+        if method in _PRESS_ROUTES[_CONTROLLER] or method == "Spawn":
+            path = sp_read(lambda: str(fn._path_name()))
+            if path in (_CONTROLLER + ":" + method, "Engine.Actor:Spawn"):
+                methods[path] = dict(params=sp_read(lambda: sp_params(fn)),
+                                     static=sp_read(lambda: bool(int(fn.FunctionFlags) & 0x2000)),
+                                     names=sp_read(lambda: [sp_label(p.Name) for p in fn._properties()
+                                                            if int(p.PropertyFlags) & 128][:16]))
+        if method in _PRESS_ROUTES[_PRESS] and sp_read(lambda: str(fn._path_name())) == _PRESS + ":" + method:
+            methods[method] = dict(params=sp_read(lambda: sp_params(fn)),
+                                   static=sp_read(lambda: bool(int(fn.FunctionFlags) & 0x2000)))
+    return dict(instances=inventory, methods=methods)
+
+
+def sp_press_trace(sdk, emit):
+    """Observe nested calls through the SDK. No delegate, argument or instance identity is retained."""
+    import threading
+    # The embedded Python runtime may recreate its thread state between
+    # callbacks on the same game thread. Do not rely on threading.local().
+    stacks = {}
+    hooks = sdk.hooks
+    installed = []
+    counts = {}
+
+    def observe(path, entering):
+        def action(obj, _args, result, func):
+            try:
+                if path not in installed:
+                    return
+                thread = threading.get_ident()
+                stack = stacks.setdefault(thread, [])
+                if entering:
+                    if len(stack) >= 48:
+                        stack.clear()
+                        emit(gap=True, path=path)
+                    stack.append(path)
+                elif not stack or stack.pop() != path:
+                    stacks.pop(thread, None)
+                    emit(gap=True, path=path)
+                    return
+                elif not stack:
+                    stacks.pop(thread, None)
+                key = (path, entering)
+                counts[key] = count = counts.get(key, 0) + 1
+                if count > 10:
+                    return
+                desc = sp_read(lambda: func.func) or sp_read(lambda: func._func)
+                data = dict(path=path, enter=entering, order=count, depth=len(stack),
+                            receiver=sp_read(lambda: sp_label(obj.Class.Name)))
+                if entering:
+                    data["outer"] = stack[:-1][-12:]
+                    if count == 1:
+                        data["signature"] = sp_read(lambda: sp_params(desc))
+                elif type(result) is bool:
+                    data["boolean"] = result
+                if path == _SPARK_IMPL + ":GetDownloadPatcherFileName" and not entering:
+                    data["has_name"] = type(result) is str and bool(result)
+                if path == _CONTROLLER + ":OnDownloadedPatcherFile" and entering:
+                    data["success"] = sp_read(lambda: _args.bWasSuccessful is True)
+                if path.startswith(_PRESS + ":"):
+                    data["startup"] = sp_read(lambda: sp_label(obj.CurrentStartupStep.name))
+                    if entering and count == 1 and path.endswith(":DownloadPatcherFiles"):
+                        data["has_owner"] = sp_read(lambda: obj.LocalPlayerOwner is not None)
+                if path.startswith(_PATCHER + ":"):
+                    data["files"] = sp_read(lambda: len(obj.Files))
+                emit(**data)
+            except Exception:
+                pass
+        return action
+
+    for kind, methods in _PRESS_ROUTES.items():
+        for method in methods:
+            path = kind + ":" + method
+            tag = "bl2_startup_" + kind.partition(".")[2] + "_" + method
+            for entering, key in ((False, "POST_UNCONDITIONAL"), (True, "PRE")):
+                phase = sp_read(lambda: getattr(hooks.Type, key))
+                if phase is None:
+                    break
+                sp_read(lambda: hooks.add_hook(path, phase, tag, observe(path, entering)))
+                if sp_read(lambda: hooks.has_hook(path, phase, tag)) is not True:
+                    break
+            else:
+                installed.append(path)
+    emit(installed=installed)
+
+
 def sp_matches(fn):
     """Only the observed native, void, four-input declaration is eligible."""
     desc = fn.func
@@ -401,6 +526,228 @@ class TitleRead:
         return "title_timeout" if _sp_clock.monotonic() - self.since > 35 else "waiting"
 
 
+class StartupFiles:
+    """Run only the stock download step on a transient, unopened title screen.
+
+    The game owns TMS and all content handling. Never open a movie, supply
+    a local player, enter the UI session flow or call a completion callback.
+    """
+    def __init__(self, sdk, log):
+        self.sdk, self.log = sdk, log
+        self.movie = self.service = self.since = None
+        self.called = self.notified = self.completed = self.stopped = False
+        self.reads = 0
+
+    @staticmethod
+    def matches(owner, kind, key, shape):
+        fn = getattr(owner, key).func
+        return str(fn._path_name()) == kind + ":" + key and sp_params(fn) == shape
+
+    def attach(self):
+        hooks = self.sdk.hooks
+        block = hooks.Block
+
+        def watch(key):
+            def callback(obj, _args, _ret, _fn):
+                if not self.called:
+                    return
+                if key == "SetTmsComplete":
+                    if obj == self.service:
+                        self.notified = True
+                    return
+                if obj != self.movie:
+                    return
+                if key == "PatcherDownloadProcessComplete":
+                    self.completed = True
+                    return
+                # Only this unopened movie's UI navigation is out of scope.
+                # Allow the game's download, result handling and TMS notification.
+                self.stopped = True
+                return block
+            return callback
+
+        for owner, method, phase in (
+                (_PRESS, "GotoNextStartupStep", hooks.Type.PRE),
+                (_PRESS, "CreateSession", hooks.Type.PRE),
+                (_PRESS, "PatcherDownloadProcessComplete", hooks.Type.POST),
+                (_SPARK_IMPL, "SetTmsComplete", hooks.Type.POST)):
+            path, label = owner + ":" + method, "bl2_startup_files_" + method
+            hooks.add_hook(path, phase, label, watch(method))
+            if hooks.has_hook(path, phase, label) is not True:
+                return False
+        return True
+
+    def poll(self, spark, engine):
+        if self.since is None:
+            self.since = _sp_clock.monotonic()
+            self.service = spark
+            self.log(action="sp_patch", phase="preflight")
+            if (not self.matches(spark, _SPARK_IMPL, "IsTmsComplete", [("BoolProperty", 1280)])
+                    or not self.matches(spark, _SPARK_IMPL, "SetTmsComplete", [])
+                    or spark.IsTmsComplete() is not False):
+                return "unexpected_tms"
+            if any(not str(obj.Name).startswith("Default__") for obj in self.sdk.find_all(_PRESS, exact=False)):
+                return "title_screen_busy"
+            cls = self.sdk.find_class(_PRESS)
+            default = cls.ClassDefaultObject
+            self.log(action="sp_patch", phase="declarations")
+            if (not self.matches(default, _PRESS, "DownloadPatcherFiles", [])
+                    or not self.matches(default, _PRESS, "PatcherDownloadProcessComplete", [])
+                    or not self.matches(default, _PRESS, "GotoNextStartupStep", [])
+                    or int(default.DownloadPatcherFiles.func.FunctionFlags) & 0x2000):
+                return "unverified_startup_api"
+            # Use a live UObject as Outer, as for the other temporary
+            # objects in this lab. Do not construct with a null Outer.
+            if engine is None or engine.SparkInterface != spark or len(engine.GamePlayers):
+                return "startup_context_lost"
+            self.log(action="sp_patch", phase="construct")
+            self.movie = self.sdk.construct_object(cls, engine)
+            self.log(action="sp_patch", phase="guards")
+            if (self.movie is None or self.movie == default or self.movie.Class != cls
+                    or not self.matches(self.movie, _PRESS, "DownloadPatcherFiles", [])
+                    or not self.attach()):
+                return "startup_guard_unavailable"
+            self.called = True
+            self.log(action="sp_patch", phase="request")
+            self.movie.DownloadPatcherFiles()
+        if not self.called or self.service != spark:
+            return "startup_context_lost"
+        done = spark.IsTmsComplete()
+        self.reads = self.reads + 1 if done is True and self.notified and self.completed else 0
+        self.log(action="sp_patch", phase="poll", tms=done if type(done) is bool else None,
+                 notified=self.notified, callback=self.completed, ui_stopped=self.stopped, reads=self.reads)
+        if self.completed and self.stopped and not self.notified and done is False:
+            return "finished_without_tms"
+        if _sp_clock.monotonic() - self.since > 15:
+            return "startup_timeout"
+        return "ready" if self.reads >= 2 else "waiting"
+
+
+class ControllerFiles:
+    """Run the controller's original request in MenuMap, without a Player or a Pawn."""
+    def __init__(self, sdk, log, world):
+        self.sdk, self.log, self.world = sdk, log, world
+        self.since = self.pc = self.service = None
+        self.notified = self.completed = self.failed = self.named = False
+        self.reads = 0
+        self.listener = None
+        self.requested = False
+
+    def bind_menu(self, spark, engine):
+        """Bind the game's own completion handler on an unopened movie only."""
+        key = "AddDownloadPatcherFilesCompleteDelegate"
+        matches = StartupFiles.matches
+        if (not matches(self.pc, _CONTROLLER, key, [("DelegateProperty", 0)])
+                or any(not str(obj.Name).startswith("Default__") for obj in self.sdk.find_all(_PRESS, exact=False))):
+            return False
+        register = getattr(self.pc, key)
+        prop, = [v for v in register.func._properties() if int(v.PropertyFlags) & 128]
+        if sp_params(prop.Signature) != []:
+            return False
+        cls = self.sdk.find_class(_PRESS)
+        listener = StartupFiles(self.sdk, self.log)
+        listener.service = spark
+        listener.movie = self.sdk.construct_object(cls, engine)
+        if (listener.movie is None or listener.movie == cls.ClassDefaultObject or listener.movie.Class != cls
+                or not matches(listener.movie, _PRESS, "PatcherDownloadProcessComplete", [])
+                or not matches(listener.movie, _PRESS, "GotoNextStartupStep", []) or not listener.attach()):
+            return False
+        self.listener = listener
+        listener.called = True
+        register(listener.movie.PatcherDownloadProcessComplete)
+        return True
+
+    def attach(self):
+        hooks = self.sdk.hooks
+
+        def watch(key):
+            def observed(obj, args, _ret, _fn):
+                if key == "SetTmsComplete" and obj == self.service:
+                    self.notified = True
+                if key == "GetDownloadPatcherFileName" and obj == self.service:
+                    self.named = True
+                if obj == self.pc:
+                    if key == "OnDownloadedPatcherFile":
+                        self.failed |= sp_read(lambda: args.bWasSuccessful) is not True
+                    if key in ("DownloadPatcherFilesComplete", "OnDownloadPatcherFilesComplete"):
+                        self.completed = True
+            return observed
+
+        for kind, key in ((_SPARK_IMPL, "GetDownloadPatcherFileName"), (_SPARK_IMPL, "SetTmsComplete"),
+                          (_CONTROLLER, "OnDownloadedPatcherFile"), (_CONTROLLER, "DownloadPatcherFilesComplete"),
+                          (_CONTROLLER, "OnDownloadPatcherFilesComplete")):
+            path, label = kind + ":" + key, "bl2_controller_files_" + key
+            hooks.add_hook(path, hooks.Type.POST, label, watch(key))
+            if hooks.has_hook(path, hooks.Type.POST, label) is not True:
+                return False
+        return True
+
+    def empty(self, engine):
+        roster = self.world.GRI.PRIArray
+        return ((not len(roster) or len(roster) == 1 and roster[0] == self.pc.PlayerReplicationInfo)
+                and len(engine.GamePlayers) == 0 and self.world.Game.NumPlayers == 0
+                and len(self.world.Game.OnlineSub.Sessions) == 0 and self.pc.WorldInfo == self.world
+                and self.pc.Player is None and self.pc.Pawn is None and self.pc.bDeleteMe is False)
+
+    def poll(self, spark, engine):
+        world = self.world
+        if (str(world._path_name()).split(".")[0].lower() != "menumap" or int(world.NetMode) != 1
+                or world.Game.NumPlayers or len(engine.GamePlayers) or world.Game.MaxPlayers != 1
+                or len(world.Game.OnlineSub.Sessions)):
+            return "controller_context_lost"
+        if self.since is None:
+            self.since = _sp_clock.monotonic()
+            self.service = spark
+            shape = [("ClassProperty", 0), ("ObjectProperty", 16), ("NameProperty", 16), ("StructProperty", 16),
+                     ("StructProperty", 16), ("ObjectProperty", 16), ("BoolProperty", 16), ("ObjectProperty", 1280)]
+            cls = self.sdk.find_class(_CONTROLLER)
+            matches = StartupFiles.matches
+            if (not matches(world.Game, "Engine.Actor", "Spawn", shape)
+                    or not matches(spark, _SPARK_IMPL, "IsTmsComplete", [("BoolProperty", 1280)])
+                    or not matches(cls.ClassDefaultObject, _CONTROLLER, "DownloadPatcherFiles", [])
+                    or spark.IsTmsComplete() is not False):
+                return "unverified_controller_api"
+            if (len(world.GRI.PRIArray) or any(not str(obj.Name).startswith("Default__")
+                                              for obj in self.sdk.find_all(_CONTROLLER, exact=False))):
+                return "controller_busy"
+            self.log(action="sp_control", phase="spawn")
+            self.pc = world.Game.Spawn(cls)
+            if self.pc is None or self.pc.Class != cls or not self.empty(engine):
+                return "controller_unavailable"
+            if not matches(self.pc, _CONTROLLER, "DownloadPatcherFiles", []) or not self.attach():
+                return "controller_hooks_unavailable"
+        if self.service != spark or self.pc is None or not self.empty(engine):
+            return "controller_context_lost"
+        if not self.requested:
+            elapsed = _sp_clock.monotonic() - self.since
+            if elapsed > 15:
+                return "controller_timeout"
+            if _sp_os.environ.get("BL2_MENU_LISTENER") == "1":
+                if elapsed < 4:
+                    return "waiting"
+                if not self.bind_menu(spark, engine) or not self.empty(engine):
+                    return "controller_listener_unavailable"
+            self.requested = True
+            self.log(action="sp_control", phase="request", local=len(engine.GamePlayers),
+                     players=world.Game.NumPlayers, roster=len(world.GRI.PRIArray), elapsed_ms=round(elapsed * 1000),
+                     subsystem=sp_read(lambda: self.pc.OnlineSub is not None),
+                     player_interface=sp_read(lambda: self.pc.PlayerInterface is not None))
+            self.pc.DownloadPatcherFiles()
+        if self.service != spark or not self.empty(engine):
+            return "controller_context_lost"
+        done = spark.IsTmsComplete()
+        self.reads = self.reads + 1 if self.notified and self.named and self.completed and done is True else 0
+        self.log(action="sp_control", phase="poll", tms=done if type(done) is bool else None, named=self.named,
+                 notified=self.notified, callback=self.completed, failed=self.failed, reads=self.reads,
+                 menu_callback=self.listener.completed if self.listener else None,
+                 ui_stopped=self.listener.stopped if self.listener else None)
+        if self.failed or self.completed and not self.notified and done is False:
+            return "controller_no_result"
+        if _sp_clock.monotonic() - self.since > 15:
+            return "controller_timeout"
+        return "ready" if self.reads >= 2 else "waiting"
+
+
 class SparkTrial:
     """One native request with no UI subscribers. Never set game or auth state."""
 
@@ -418,6 +765,7 @@ class SparkTrial:
         self.events = {}
         self.event_rows = 0
         self.title = None
+        self.startup = None
 
     def finish(self, reason):
         self.phase = reason
@@ -478,13 +826,37 @@ class SparkTrial:
         if not (approved is True and free is True and int(world.NetMode) == 1
                 and len(engine.GamePlayers) == 0 and int(world.Game.NumPlayers) == 0
                 and int(world.Game.MaxPlayers) == 1):
-            if self.phase == "pending":
+            if self.phase == "pending" or self.startup is not None:
                 self.finish("context_changed")
             return
         spark = engine.SparkInterface
         enabled = sp_read(lambda: spark.IsSparkEnabled())
         shift = sp_read(lambda: spark.IsShiftEnabled())
         initialized = sp_read(lambda: spark.SparkInitialization is not None)
+        if self.phase == "waiting" and _sp_os.environ.get("BL2_SPARK_FILES") == "1":
+            if (enabled is not False or initialized is not False or shift is not True
+                    or _sp_os.environ.get("BL2_SPARK_TITLE")
+                    or _sp_os.environ.get("BL2_SPARK_PROBE") not in ("1", "menu")):
+                self.finish("startup_unavailable")
+                return
+            controller = _sp_os.environ.get("BL2_SPARK_CONTROLLER") == "1"
+            if controller and _sp_os.environ.get("BL2_SPARK_PROBE") != "menu":
+                self.finish("controller_requires_menu")
+                return
+            if self.startup is None:
+                self.startup = (ControllerFiles(self.sdk, self.log, world) if controller
+                                else StartupFiles(self.sdk, self.log))
+            result = self.startup.poll(spark, engine)
+            if result == "waiting":
+                return
+            if controller:
+                # The engine may attach a PRI to an unowned controller.
+                # Never turn this measurement into login or map travel.
+                self.finish("controller_tms" if result == "ready" else result)
+                return
+            if result != "ready":
+                self.finish(result)
+                return
         if (self.phase == "waiting" and _sp_os.environ.get("BL2_SPARK_TITLE") == "1"
                 and enabled is False and initialized is False and shift is True):
             if self.title is None:

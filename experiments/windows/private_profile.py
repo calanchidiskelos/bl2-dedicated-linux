@@ -116,7 +116,13 @@ def prepare(files, plan, *, create=False):
     travel = "        if MAP_START is not None:MAP_START.register()\n        travel_attempted=True"
     if changed.count(travel) != 1 or changed.index(travel) < changed.index("not TRACE.travel_ready(world,engine)"):
         raise ValueError("Unexpected travel boundary")
-    changed = changed.replace(travel, "        if TRACE is not None:LAN.menu_probe(world,engine)\n" + travel)
+    # Wait *after* all native DLC checks and the six-second settling period.
+    # The diagnostic marker must still be written exactly once on release.
+    ready = "        self.log(travel_ready=True)"
+    if changed.count(ready) != 1 or changed.index(ready) <= changed.index("def travel_ready(self,world,engine)"):
+        raise ValueError("Unexpected DLC readiness marker")
+    changed = changed.replace(ready, "        if self is TRACE and not LAN.release_menu(world,engine):\n"
+                                      "            return False\n" + ready)
     if create:
         changed = changed.replace("PLAY_PROBE = None", _play_probe())
     modified = ini.replace(compose.OPTIONS.encode(), PRIVATE_OPTIONS.encode())

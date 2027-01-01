@@ -6,7 +6,69 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from experiments.windows.lobby_compare import LIMIT, compare, main
+from experiments.windows.lobby_compare import LIMIT, _PRESS_LIMIT, _PRESS_PATHS, compare, main
+from experiments.windows.spark_path import _PRESS_ROUTES
+
+
+class StartupCompareTests(unittest.TestCase):
+    download = "WillowGame.WillowGFxMoviePressStart:DownloadPatcherFiles"
+    complete = "WillowGame.WillowGFxMoviePressStart:PatcherDownloadProcessComplete"
+    notify = "GearboxFramework.SparkInterfaceImpl:SetTmsComplete"
+    patch = "Engine.IniLocPatcher:DownloadFiles"
+
+    def test_explicit_export_paths_match_instrumented_routes(self):
+        routes = [kind + ":" + method for kind, methods in _PRESS_ROUTES.items() for method in methods]
+        self.assertCountEqual(_PRESS_PATHS, routes)
+        self.assertNotIn("spark_startup", compare([dict(action="sp_press_info")]))
+
+    def test_export_menu_and_server_nesting_without_inferring_caller(self):
+        secret = "PRIVATE_VALUE"
+        for field in ("event", "action"):
+            marker = {field: "sp_press"}
+            entry = dict(marker, path=self.notify, order=1, enter=True, depth=3, t=11.125,
+                         outer=[self.download, self.complete], boolean=True, has_owner=True, files=5,
+                         signature=[secret], startup=secret, receiver=secret, arguments=secret)
+            report = compare([dict(marker, installed=[self.notify, self.notify, secret]),
+                              entry, dict(entry, enter=False, depth=2, boolean=False),
+                              dict(entry, path=self.download, depth=1, outer=[], has_owner=False),
+                              dict(entry, path=self.patch, depth=2, outer=[self.download], files=0)])
+            startup = report["spark_startup"]
+            self.assertEqual(startup["registered"], [self.notify])
+            first, second, third, fourth = startup["events"]
+            self.assertEqual(first, dict(path=self.notify, order=1, enter=True, depth=3,
+                                         t=11.125, outer=[self.download, self.complete]))
+            self.assertEqual(second, dict(path=self.notify, order=1, enter=False, depth=2,
+                                          t=11.125, boolean=False))
+            self.assertIs(third["has_owner"], False)
+            self.assertEqual(fourth["files"], 0)
+            self.assertNotIn(secret, json.dumps(report))
+            self.assertFalse(startup["truncated"])
+
+    def test_reject_unknown_frames_wrong_types_and_inconsistent_depth(self):
+        row = dict(event="sp_press", path=self.notify, enter=True, order=1, depth=2, outer=[self.complete])
+        invalid = [dict(path="Foo:SetTmsComplete"), dict(outer=["Foo:SetTmsComplete"]),
+                   dict(outer=[self.complete, self.download]), dict(outer=[[self.complete]]),
+                   dict(order=0), dict(order=True), dict(order=11), dict(enter=1), dict(depth=True),
+                   dict(depth=0), dict(depth=49), dict(enter=False, depth=48), dict(gap=1)]
+        result = compare([row | change for change in invalid])
+        self.assertEqual(result["spark_startup"]["events"], [])
+        limit = compare([dict(row, depth=48, outer=[self.complete] * 12, t=float("nan")),
+                         dict(row, enter=False, depth=0, boolean=1, t=901)])
+        a, b = limit["spark_startup"]["events"]
+        self.assertEqual(len(a["outer"]), 12)
+        self.assertNotIn("t", a)
+        self.assertEqual(b, dict(path=self.notify, order=1, enter=False, depth=0))
+
+    def test_gap_cannot_signal_completion_and_output_is_bounded(self):
+        gap = dict(action="sp_press", path=self.notify, gap=True, boolean=True, enter=False,
+                   order=1, depth=0, outer=[self.complete], success=True)
+        report = compare([gap] * (_PRESS_LIMIT + 2))
+        startup = report["spark_startup"]
+        self.assertEqual(startup["events"], [dict(path=self.notify, gap=True)] * _PRESS_LIMIT)
+        self.assertEqual(startup["gaps"], _PRESS_LIMIT + 2)
+        self.assertTrue(startup["truncated"])
+        self.assertEqual(report["calls"], {})
+        self.assertEqual(report["events"], [])
 
 
 class LobbyCompareTests(unittest.TestCase):

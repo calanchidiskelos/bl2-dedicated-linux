@@ -192,6 +192,11 @@ class PrivateSession(LanSession):
         self.empty_checks = 0
         self.spark_test = None
         self.invite = None
+        self.menu_seen = False
+        if not create and "sp_press_trace" in globals():
+            origin = time.monotonic()
+            maybe(lambda: sp_press_trace(self.sdk, lambda **kw: self.log(
+                action="sp_press", t=round(time.monotonic() - origin, 4), **kw)))
 
     def _listen(self, owner, key, action):
         """POST observer only. Do not execute, clear or replace engine delegates."""
@@ -278,11 +283,30 @@ class PrivateSession(LanSession):
             and engine.DLCManager.HasCompatibilityData() is True
             and engine.DLCManager.NeedsCompatibilityPack() is False)) is True
 
+    def release_menu(self, world, engine):
+        """A temporary controller may acquire a PRI. Never let it travel."""
+        decision = self.menu_probe(world, engine)
+        if os.environ.get("BL2_SPARK_CONTROLLER") == "1":
+            return False
+        return decision is not False
+
     def menu_probe(self, world, engine):
         """One comparison after DLC readiness. Never create a session in MenuMap."""
-        if self.create or os.environ.get("BL2_SPARK_PROBE") != "menu" or self.spark_test is not None:
+        if not self.create and "sp_tms_info" in globals() and not getattr(self, "menu_seen", False):
+            self.menu_seen = True
+            self.log(action="sp_press_info", stage="before_travel", details=maybe(lambda: sp_tms_info(self.sdk)),
+                     local=maybe(lambda: len(engine.GamePlayers)), tms=maybe(lambda: engine.SparkInterface.IsTmsComplete()))
+        if self.create or os.environ.get("BL2_SPARK_PROBE") != "menu":
             return
-        self.spark_test = SparkTrial(self.sdk, self.log)
+        first = self.spark_test is None
+        if not first:
+            if os.environ.get("BL2_SPARK_FILES") != "1" or self.spark_test.phase != "waiting":
+                return
+            if time.monotonic() < self.next_files:
+                return False
+        else:
+            self.spark_test = SparkTrial(self.sdk, self.log)
+        self.next_files = time.monotonic() + 1
         try:
             game = world.Game
             sub = game.OnlineSub
@@ -294,11 +318,14 @@ class PrivateSession(LanSession):
                      _online_code(interface.CurrentGameState) == 0 and
                      (status == "no_settings" or status == "absent" and state == 0))
             menu = str(world._path_name()).split(".")[0].lower() == "menumap"
-            self.log(action="sp_menu", menu=menu, login=login, free=empty, status=status)
+            if first:
+                self.log(action="sp_menu", menu=menu, login=login, free=empty, status=status)
             self.spark_test.tick(world, engine, approved=menu and login is True, free=empty)
             if self.spark_test.sent:
                 self.log(action="sp_departure", health=maybe(lambda: sp_health(engine.SparkInterface)))
-            else:
+            elif self.spark_test.phase == "waiting" and getattr(self.spark_test, "startup", None) is not None:
+                return False
+            elif self.spark_test.phase == "waiting":
                 self.spark_test.finish("menu_unavailable")
         except Exception:
             self.spark_test.finish("menu_error")
@@ -312,6 +339,9 @@ class PrivateSession(LanSession):
         self.samples += 1
         if self.samples == 1 and "spark_path" in globals():
             self.log(action="spark_path", declarations=maybe(lambda: spark_path(self.sdk, engine)))
+            if not self.create and "sp_tms_info" in globals():
+                self.log(action="sp_press_info", stage="arrival", details=maybe(lambda: sp_tms_info(self.sdk)),
+                         local=maybe(lambda: len(engine.GamePlayers)), tms=maybe(lambda: engine.SparkInterface.IsTmsComplete()))
         game = maybe(lambda: world.Game)
         sub = maybe(lambda: game.OnlineSub)
         player = maybe(lambda: sub.PlayerInterface) or maybe(lambda: game.PlayerInterface)

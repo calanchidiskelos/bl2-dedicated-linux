@@ -17,6 +17,28 @@ _SPARK = ("instance", "init", "WithSpark", "WithShift", "IsSparkEnabled", "IsShi
 _STEPS = ("StartProcess", "PerformStep", "CheckForTMS", "HttpInit",
           "CompleteInitialization", "TriggerSparkInitializedDelegates")
 _TIMED = ("InitWithController",) + _STEPS
+# Keep the offline reader standalone. A parity test checks these explicit
+# export permissions against the hooks in spark_path._PRESS_ROUTES.
+_PRESS = "WillowGame.WillowGFxMoviePressStart:"
+_PATCHER = "Engine.IniLocPatcher:"
+_PRESS_PATHS = tuple(prefix + method for prefix, methods in (
+    ("WillowGame.WillowPlayerController:", ("DownloadPatcherFiles", "DownloadPatcherFilesComplete",
+                                            "HandleDownloadPatcherFileResponse", "OnDownloadedPatcherFile",
+                                            "OnDownloadPatcherFilesComplete", "AddDownloadPatcherFilesCompleteDelegate",
+                                            "ClearDownloadPatcherFilesCompleteDelegate")),
+    (_PRESS, ("BeginStartupProcess", "PerformStartupStep", "GotoNextStartupStep",
+              "DoDlcEnumeration", "DlcRefreshComplete", "DlcRefreshCompleteFromBusy",
+              "DownloadPatcherFiles", "PatcherDownloadProcessComplete", "DoSparkAuthentication",
+              "SessionCreationComplete", "CreateSession", "ContinueToMenu")),
+    ("GearboxFramework.SparkInterfaceImpl:", ("GetDownloadPatcherFileName", "SetTmsComplete",
+                                             "StartSparkInitialization", "IssueSparkRequest",
+                                             "IssueSparkStringRequest", "OnSparkRequestComplete")),
+    (_PATCHER, ("Init", "AddFileToDownload", "DownloadFiles", "AddReadFileDelegate", "ClearReadFileDelegate",
+                "OnReadFileComplete", "OnReadTitleFileComplete", "ProcessIniLocFile")),
+    ("OnlineSubsystemSteamworks.OnlineSubsystemSteamworks:", ("ReadTitleFile", "OnReadTitleFileComplete",
+                                                             "GetTitleFileState", "GetTitleFileContents")),
+) for method in methods)
+_PRESS_LIMIT = 20 * len(_PRESS_PATHS)  # Ten entries and ten exits per hook.
 _MATCH = ("SMT_Invalid", "SMT_Lobby", "SMT_GameServer", "SMT_Internet", "SMT_LAN",
           "SMT_Server", "SMT_LobbyGame", "SMT_LobbyServer")
 _METHODS = ("CreateOnlineGame", "StartOnlineGame", "UpdateOnlineGame", "DestroyOnlineGame",
@@ -86,11 +108,48 @@ def _process_event(row):
     return result
 
 
+def _press_event(row):
+    """Keep observed nesting only. Other functions may be running between hooks."""
+    path = row.get("path")
+    if path not in _PRESS_PATHS:
+        return None
+    if "gap" in row:
+        return dict(path=path, gap=True) if row["gap"] is True else None
+    enter = row.get("enter")
+    order, depth = _number(row.get("order"), 10), _number(row.get("depth"), 48)
+    if type(enter) is not bool or not order or depth is None or not 0 <= depth - int(enter) < 48:
+        return None
+    result = dict(path=path, enter=enter, order=order, depth=depth)
+    if enter:
+        outer = row.get("outer")
+        # Never join the two sides of an invalid stack by filtering out a frame.
+        if (not isinstance(outer, list) or len(outer) != min(depth - 1, 12)
+                or any(frame not in _PRESS_PATHS for frame in outer)):
+            return None
+        result["outer"] = list(outer)
+        if order == 1 and path == _PRESS + "DownloadPatcherFiles":
+            result.update(_switches(row, ("has_owner",)))
+        if path == "WillowGame.WillowPlayerController:OnDownloadedPatcherFile":
+            result.update(_switches(row, ("success",)))
+    else:
+        result.update(_switches(row, ("boolean",)))
+        if path == "GearboxFramework.SparkInterfaceImpl:GetDownloadPatcherFileName":
+            result.update(_switches(row, ("has_name",)))
+    files = _number(row.get("files"), 255)
+    if path.startswith(_PATCHER) and files is not None:
+        result["files"] = files
+    t = row.get("t")
+    if type(t) in (float, int) and 0 <= t <= 900:
+        result["t"] = round(t, 4)
+    return result
+
+
 def compare(rows):
     """Keep menu samples separate from whole-run calls, which need not carry a map."""
     calls = {}
     periods, events = [], []
     timeline, installed = [], []
+    startup = None
     prior_menu = False
     counts = dict(menu=0, other=0, active=0, absent=0)
     states, cached = {}, {}
@@ -101,6 +160,21 @@ def compare(rows):
         if not isinstance(row, dict):
             raise ValueError("Invalid record")
         kind = row.get("event")
+        if kind == "sp_press" or row.get("action") == "sp_press":
+            if startup is None:
+                startup = dict(registered=[], events=[], gaps=0, truncated=False)
+            keys = row.get("installed")
+            if isinstance(keys, list):
+                startup["registered"] = [path for path in _PRESS_PATHS if path in keys]
+            item = _press_event(row)
+            if item:
+                if item.get("gap"):
+                    startup["gaps"] += 1
+                if len(startup["events"]) < _PRESS_LIMIT:
+                    startup["events"].append(item)
+                else:
+                    startup["truncated"] = True
+            continue
         if kind == "sp_timing" or row.get("action") == "sp_timing":
             keys = row.get("installed")
             if isinstance(keys, list):
@@ -172,6 +246,8 @@ def compare(rows):
         result["last_active_menu"] = last_active
     if timeline or installed:
         result["spark_timing"] = dict(registered=installed, events=timeline)
+    if startup is not None:
+        result["spark_startup"] = startup
     return result
 
 

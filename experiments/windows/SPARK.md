@@ -41,6 +41,82 @@ La modalità sperimentale `--spark-only --title-read` controlla il servizio Stea
 
 Nella prova dedicata il servizio ha restituito `OERS_Failed`. Sia il parametro booleano della notifica `OnReadFileComplete` sia il risultato di `ReadTitleFile` erano falsi. La prova si è arrestata prima di una richiesta Spark. Questo risultato riguarda il percorso Steamworks esaminato. Non dimostra che la mancata lettura sia la causa del rifiuto di `StartProcess`.
 
+## Origine della notifica TMS
+
+Il menu passa da `STARTUP_DlcEnumeration` a `STARTUP_PatcherDownload`. La classe
+`WillowGame.WillowGFxMoviePressStart` espone sia la richiesta
+`DownloadPatcherFiles` sia la notifica di fine lavoro
+`PatcherDownloadProcessComplete`. Il gioco segnala il completamento TMS
+sull'interfaccia Spark **prima** che il menu riceva la notifica di fine lavoro.
+Quest'ultima fa avanzare il menu verso l'autenticazione e la creazione della sessione.
+Chiamarla a mano non riproduce il caricamento.
+
+La sonda `sp_press_trace` abbina ingresso e uscita incondizionata di 37 metodi.
+Il riepilogo `spark_startup` di `lobby_compare.py` elenca le funzioni osservate
+ancora attive in `outer`. Una lista vuota lascia aperta la possibilità di una
+chiamata asincrona o di un passaggio interno non esposto allo SDK. Un record
+`gap` invalida la ricostruzione locale. Il tracciamento non salva identificatori
+dei thread, file scaricati, nomi dei file o parametri di rete.
+
+Nella sola VM di laboratorio, con Steam online e senza personaggi, l'opzione
+`--startup-files` è disponibile con `--spark-menu` dopo i controlli DLC in
+MenuMap oppure con `--spark-only` dopo l'arrivo a The Dust. Esclude la lettura
+diretta `--title-read`, la creazione di sessioni e gli inviti. La prova verifica
+le firme sul tipo originale, richiede che nessuna schermata iniziale sia attiva
+e costruisce un solo oggetto temporaneo. Non apre la schermata. Due osservatori
+PRE impediscono solo a questo oggetto di proseguire nella navigazione del menu o
+creare una sessione. Il gioco conserva la gestione dei contenuti e delle licenze.
+
+La sonda richiede una volta `DownloadPatcherFiles()`. Per richiedere poi Spark
+deve osservare la notifica TMS sul servizio attivo, la conclusione del download
+sull'oggetto temporaneo e due letture positive consecutive di `IsTmsComplete()`.
+Se la schermata termina il lavoro senza notifica TMS, la prova si arresta.
+Il limite alla successiva verifica è di 15 secondi. Nessun ritorno viene sostituito. Il viaggio verso
+The Dust può riuscire anche se la prova TMS fallisce. In modalità MenuMap
+l'attesa è compresa fra il controllo DLC e la singola registrazione di
+`travel_ready`. Il server LAN ordinario non usa queste opzioni.
+
+### Gestione della risposta nel controller
+
+Il terzo confronto del menu ha registrato tutte e 37 le coppie senza lacune.
+Il menu registra `AddDownloadPatcherFilesCompleteDelegate` sul controller e
+chiama `WillowPlayerController.DownloadPatcherFiles`. Dopo aver ottenuto il
+nome del file, il controller chiama `SparkInterfaceImpl.IssueSparkRequest`.
+Circa 315 ms dopo, `WillowPlayerController.HandleDownloadPatcherFileResponse`
+riceve la risposta. Durante questa funzione il controller esegue
+`DownloadPatcherFilesComplete`, all'interno della quale si osservano nell'ordine
+`SparkInterfaceImpl.SetTmsComplete` e la notifica alla schermata del titolo.
+Nel seguito del menu `StartProcess` restituisce vero e Spark completa il passo 5.
+
+Nella VM isolata dai dati personali, `--spark-menu --controller-files` avvia
+una prova separata con un solo controller temporaneo, privo di Player e Pawn.
+L'opzione aggiuntiva `--menu-listener` attende almeno quattro secondi e
+registra il destinatario originale su un oggetto del menu mai aperto. Il
+percorso è limitato alla sola MenuMap. Il controller può ottenere una voce
+nel registro delle identità del motore. In una prima prova il passaggio a
+Loader lo ha contato come giocatore anche senza alcun accesso. Per questo la
+versione attuale impedisce il viaggio in tutte le prove con controller e chiude
+il processo all'esito della misura, anche se TMS dovesse riuscire. Il limite
+del supervisore per questo esperimento è di 120 secondi. Nessun avvio di
+sessione, invito o tentativo di autenticazione con il controller di prova.
+
+Prima e dopo il viaggio ordinario, in assenza del controller e della schermata
+iniziale, sono presenti IniLocPatcher e SparkInterfaceSteamworks. Con una
+schermata temporanea il gioco restituisce subito il controllo senza chiedere
+il nome del file. Usare il motore come proprietario dell'oggetto ha consentito
+di completare la prova dopo la chiusura anomala osservata con un proprietario
+nullo. Una lunga attesa in MenuMap ha anche visto il gestore DLC ritirare il
+consenso alla compatibilità. La prova ora termina al primo ritorno del menu
+privo di notifica, mantenendo tutti i controlli del gestore.
+
+Il controller privo di giocatore ottiene il nome del file. Nella prova
+immediata, in quella con 9,908 secondi di attesa e in quella senza
+`-unattended` con 14,879 secondi di attesa il menu riceve la notifica
+di fine lavoro, ma non si osservano la richiesta a Spark, la gestione della
+risposta o il completamento TMS. La condizione interna che esclude la richiesta
+rimane da determinare. Il laboratorio non crea manualmente richieste o risposte
+di rete e non imposta TMS.
+
 ## Uso in laboratorio
 
 Le prove richiedono la [preparazione del profilo vuoto su Windows](README.md) e una copia di laboratorio già verificata. I percorsi di esempio dei file di input, l’utente di test e la topologia di rete sono vincoli della VM usata per lo sviluppo. I due MAC assegnati e le reti private in `run_private.py` sono parametri del laboratorio. Il programma si ferma in un ambiente diverso. Lo script non configura Hyper-V, le regole del firewall o il NAT. L’operatore controlla separatamente che non esistano inoltri pubblici.

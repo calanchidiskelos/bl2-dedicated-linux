@@ -215,7 +215,13 @@ def isolated_check(s, steam, game_pid, pins, config_hash):
 
 
 def launch(control, create, *, inspect_offline=False, spark_only=False, spark_private=False, spark_menu=False,
-           attended=False, title_read=False):
+           attended=False, title_read=False, startup_files=False, controller_files=False, menu_listener=False):
+    if menu_listener and not controller_files:
+        raise ValueError("environment")
+    if controller_files and (not spark_menu or title_read or startup_files):
+        raise ValueError("environment")
+    if startup_files and (not (spark_only or spark_menu) or title_read):
+        raise ValueError("environment")
     if title_read and not spark_only:
         raise ValueError("environment")
     if attended and not spark_menu:
@@ -284,6 +290,12 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
             env["BL2_SPARK_PROBE"] = "private"
         elif spark_menu:
             env["BL2_SPARK_PROBE"] = "menu"
+        if startup_files or controller_files:
+            env["BL2_SPARK_FILES"] = "1"
+        if controller_files:
+            env["BL2_SPARK_CONTROLLER"] = "1"
+            if menu_listener:
+                env["BL2_MENU_LISTENER"] = "1"
         if create and os.environ.get("BL2_PRIVATE_START") == "1" and not os.environ.get("BL2_INVITE_FRIEND"):
             env["BL2_PRIVATE_START"] = "1"
         elif create and os.environ.get("BL2_INVITE_FRIEND"):
@@ -292,7 +304,7 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
         child = subprocess.Popen([str(exe), *args], cwd=exe.parent, env=env)
         control.pid = child.pid
         control.write("starting")
-        deadline = time.monotonic() + 900
+        deadline = time.monotonic() + (120 if controller_files else 900)
         previous = None
         while child.poll() is None and time.monotonic() < deadline:
             if control.stopping():
@@ -307,6 +319,11 @@ def launch(control, create, *, inspect_offline=False, spark_only=False, spark_pr
                 with out.open("rb") as fp:
                     records = [json.loads(line) for line in fp if line.endswith(b"\n")]
                 samples = [v for v in records if v.get("action") == "sample"]
+                if controller_files:
+                    if samples:
+                        raise ValueError("unexpected travel")
+                    if any(v.get("action") == "sp_finish" for v in records):
+                        return "stopped"
                 if any(v["status"] in ("active", "conflicting") and
                        (v["flags"].get("bShouldAdvertise") is not False or
                         v["flags"].get("NumPublicConnections") != 0 or
@@ -355,12 +372,16 @@ if __name__ == "__main__":
     parser.add_argument("--spark-menu", action="store_true")
     parser.add_argument("--attended", action="store_true")
     parser.add_argument("--title-read", action="store_true")
+    parser.add_argument("--startup-files", action="store_true")
+    parser.add_argument("--controller-files", action="store_true")
+    parser.add_argument("--menu-listener", action="store_true")
     cli = parser.parse_args()
     control = base.ServerControl(cli.control_dir)
     try:
         phase = launch(control, cli.create_private, inspect_offline=cli.inspect_offline, spark_only=cli.spark_only,
                        spark_private=cli.spark_private, spark_menu=cli.spark_menu, attended=cli.attended,
-                       title_read=cli.title_read)
+                       title_read=cli.title_read, startup_files=cli.startup_files,
+                       controller_files=cli.controller_files, menu_listener=cli.menu_listener)
         control.write(phase)
     except Exception as exc:
         # Never copy untrusted exception messages or paths into telemetry.

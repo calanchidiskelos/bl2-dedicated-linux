@@ -86,6 +86,230 @@ class SparkPathTests(unittest.TestCase):
         self.assertNotIn(SECRET, json.dumps(report))
 
 
+class StartupTraceTests(unittest.TestCase):
+    download = "WillowGame.WillowGFxMoviePressStart:DownloadPatcherFiles"
+    complete = "WillowGame.WillowGFxMoviePressStart:PatcherDownloadProcessComplete"
+    notify = "GearboxFramework.SparkInterfaceImpl:SetTmsComplete"
+
+    def install(self, failed=None):
+        self.rows, self.callbacks = [], {}
+
+        def add(path, phase, tag, callback):
+            if (path, phase) == failed:
+                raise RuntimeError(SECRET)
+            self.callbacks[path, phase] = callback
+            return True
+
+        hooks = Record(Type=Record(PRE=0, POST_UNCONDITIONAL=2), add_hook=add,
+                       has_hook=lambda path, phase, tag: (path, phase) in self.callbacks)
+        sp.sp_press_trace(Record(hooks=hooks), lambda **v: self.rows.append(v))
+
+    def observe(self, path, phase, result=SECRET):
+        owner = "SparkInterfaceSteamworks" if path == self.notify else "WillowGFxMoviePressStart"
+        obj = Record(Name=SECRET, Class=Record(Name=owner), CurrentStartupStep=Record(name="Download"))
+        fn = Mock(func=declaration(path, [prop(SECRET, "StrProperty")]))
+        self.assertIsNone(self.callbacks[path, phase](obj, Record(File=SECRET), result, fn))
+        fn.assert_not_called()
+
+    def test_nested_callback_identifies_observed_containers_without_payloads(self):
+        self.install()
+        for path in (self.download, self.complete, self.notify):
+            self.observe(path, 0)
+        for path in (self.notify, self.complete, self.download):
+            self.observe(path, 2, False if path == self.download else SECRET)
+        self.assertEqual([r["depth"] for r in self.rows[1:]], [1, 2, 3, 2, 1, 0])
+        self.assertEqual(self.rows[1]["startup"], "Download")
+        self.assertEqual(self.rows[3]["outer"], [self.download, self.complete])
+        self.assertEqual(self.rows[3]["receiver"], "SparkInterfaceSteamworks")
+        self.assertEqual(self.rows[3]["signature"], [("StrProperty", 0)])
+        self.assertNotIn("boolean", self.rows[4])
+        self.assertIs(self.rows[-1]["boolean"], False)
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+    def test_missing_pre_leaves_post_inert_and_preserves_other_pairs(self):
+        self.install(failed=(self.complete, 0))
+        self.assertNotIn(self.complete, self.rows[0]["installed"])
+        self.assertIn(self.notify, self.rows[0]["installed"])
+        self.observe(self.download, 0)
+        self.observe(self.complete, 2)
+        self.observe(self.notify, 0)
+        self.assertEqual(self.rows[-1]["outer"], [self.download])
+        self.observe(self.notify, 2)
+        self.observe(self.download, 2)
+        self.assertEqual(len(self.rows), 5)
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+    def test_mismatched_exit_discards_stale_containers(self):
+        self.install()
+        self.observe(self.download, 0)
+        self.observe(self.complete, 0)
+        self.observe(self.download, 2)
+        self.assertTrue(self.rows[-1]["gap"])
+        self.observe(self.notify, 0)
+        self.assertEqual(self.rows[-1]["outer"], [])
+
+    def test_inventory_includes_subclasses_excludes_defaults_and_hides_values(self):
+        download = declaration(self.download, [prop(SECRET, "BoolProperty")])
+        download.FunctionFlags = 0x2000
+        unrelated = declaration("WillowGame.WillowGFxMoviePressStart:" + SECRET)
+
+        def find_all(kind, exact=True):
+            if kind == "Core.Function":
+                return [download, unrelated, declaration(self.notify)]
+            if kind == "Engine.IniLocPatcher":
+                raise RuntimeError(SECRET)
+            objects = [Record(Name="Default__" + SECRET, Class=Record(Name="DefaultType"))]
+            if not exact and kind == "GearboxFramework.SparkInterfaceImpl":
+                objects.append(Record(Name=SECRET, Class=Record(Name="SparkInterfaceSteamworks")))
+            return objects
+
+        report = sp.sp_tms_info(Record(find_all=find_all))
+        self.assertEqual(report["instances"]["WillowGame.WillowGFxMoviePressStart"], {})
+        self.assertIsNone(report["instances"]["Engine.IniLocPatcher"])
+        self.assertEqual(report["instances"]["GearboxFramework.SparkInterfaceImpl"],
+                         {"SparkInterfaceSteamworks": 1})
+        self.assertEqual(report["methods"], {"DownloadPatcherFiles": dict(params=[("BoolProperty", 0)],
+                                                                         static=True)})
+        self.assertNotIn(SECRET, json.dumps(report))
+
+
+class ControllerFilesTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = []
+        self.hooks = Record(Type=Record(POST=1), add_hook=Mock(), has_hook=Mock(return_value=True))
+        download = "WillowGame.WillowPlayerController:DownloadPatcherFiles"
+        default = Record(Name="Default__WillowPlayerController", DownloadPatcherFiles=Mock(func=declaration(download)))
+        self.cls = Record(ClassDefaultObject=default)
+        self.sdk = Record(hooks=self.hooks, find_class=Mock(return_value=self.cls),
+                          find_all=Mock(return_value=[default]))
+        self.engine = Record(GamePlayers=[])
+        self.game = Record(NumPlayers=0, MaxPlayers=1, OnlineSub=Record(Sessions=[]))
+        self.world = Record(NetMode=1, Game=self.game, GRI=Record(PRIArray=[]),
+                            _path_name=lambda: "MenuMap.TheWorld")
+        self.pc = Record(Name=SECRET, Class=self.cls, Player=None, Pawn=None, WorldInfo=self.world,
+                         bDeleteMe=False, DownloadPatcherFiles=Mock(func=declaration(download)))
+        optional = ("ObjectProperty", "NameProperty", "StructProperty", "StructProperty",
+                    "ObjectProperty", "BoolProperty")
+        shape = [prop(SECRET, "ClassProperty"), *[prop(SECRET, kind, 128 | 16) for kind in optional],
+                 prop("ReturnValue", "ObjectProperty", 128 | 1280)]
+        self.game.Spawn = Mock(func=declaration("Engine.Actor:Spawn", shape), return_value=self.pc)
+        check = declaration("GearboxFramework.SparkInterfaceImpl:IsTmsComplete",
+                            [prop("ReturnValue", "BoolProperty", 128 | 1280)])
+        self.spark = Record(IsTmsComplete=Mock(func=check, return_value=False), SetTmsComplete=Mock())
+
+    def probe(self):
+        return sp.ControllerFiles(self.sdk, lambda **v: self.rows.append(v), self.world)
+
+    def tearDown(self):
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+        self.spark.SetTmsComplete.assert_not_called()
+        self.cls.ClassDefaultObject.DownloadPatcherFiles.assert_not_called()
+
+    def test_refuse_wrong_map_mode_slots_players_and_sessions(self):
+        for owner, key, value in ((self.world, "_path_name", lambda: "Interlude_P.TheWorld"),
+                                  (self.world, "NetMode", 2), (self.game, "MaxPlayers", 2),
+                                  (self.game, "NumPlayers", 1), (self.engine, "GamePlayers", [SECRET]),
+                                  (self.game.OnlineSub, "Sessions", [SECRET])):
+            with self.subTest(field=key), patch.object(owner, key, value):
+                self.assertEqual(self.probe().poll(self.spark, self.engine), "controller_context_lost")
+        self.game.Spawn.assert_not_called()
+
+    def test_refuse_existing_controller_or_roster(self):
+        with patch.object(self.world.GRI, "PRIArray", [SECRET]):
+            self.assertEqual(self.probe().poll(self.spark, self.engine), "controller_busy")
+        self.sdk.find_all.return_value.append(Record(Name=SECRET))
+        self.assertEqual(self.probe().poll(self.spark, self.engine), "controller_busy")
+        self.game.Spawn.assert_not_called()
+
+    def test_reject_foreign_player_pawn_world_and_deleted_controller(self):
+        for key, value in (("Player", object()), ("Pawn", object()), ("WorldInfo", object()), ("bDeleteMe", True)):
+            with self.subTest(field=key), patch.object(self.pc, key, value):
+                self.assertEqual(self.probe().poll(self.spark, self.engine), "controller_unavailable")
+        self.pc.DownloadPatcherFiles.assert_not_called()
+
+    def test_invalid_spawn_parameter_flags_prevent_request(self):
+        self.game.Spawn.func._properties()[1].PropertyFlags = 128
+        self.assertEqual(self.probe().poll(self.spark, self.engine), "unverified_controller_api")
+        self.game.Spawn.assert_not_called()
+
+    def begin(self):
+        probe = self.probe()
+        self.assertEqual(probe.poll(self.spark, self.engine), "waiting")
+        callbacks = {v.args[0].partition(":")[-1]: v.args[3] for v in self.hooks.add_hook.call_args_list}
+        self.assertIsNone(callbacks["GetDownloadPatcherFileName"](self.spark, None, SECRET, None))
+        return probe, callbacks
+
+    def test_only_matching_native_notifications_and_two_readings_allow_completion(self):
+        probe, cb = self.begin()
+        cb["OnDownloadedPatcherFile"](object(), Record(bWasSuccessful=False), SECRET, None)
+        cb["OnDownloadPatcherFilesComplete"](object(), None, None, None)
+        cb["SetTmsComplete"](object(), None, None, None)
+        self.assertFalse(probe.failed or probe.notified or probe.completed)
+        cb["OnDownloadedPatcherFile"](self.pc, Record(bWasSuccessful=True, File=SECRET), SECRET, None)
+        cb["SetTmsComplete"](self.spark, None, None, None)
+        self.spark.IsTmsComplete.return_value = True
+        self.assertEqual(probe.poll(self.spark, self.engine), "waiting")
+        cb["OnDownloadPatcherFilesComplete"](self.pc, None, None, None)
+        self.assertEqual(probe.poll(self.spark, self.engine), "waiting")
+        self.assertEqual(probe.poll(self.spark, self.engine), "ready")
+        self.game.Spawn.assert_called_once_with(self.cls)
+        self.pc.DownloadPatcherFiles.assert_called_once_with()
+
+    def test_completion_without_tms_or_failed_file_is_not_success(self):
+        probe, cb = self.begin()
+        cb["DownloadPatcherFilesComplete"](self.pc, None, None, None)
+        self.assertEqual(probe.poll(self.spark, self.engine), "controller_no_result")
+        probe, cb = self.begin()
+        cb["OnDownloadedPatcherFile"](self.pc, Record(bWasSuccessful=False, File=SECRET), SECRET, None)
+        self.assertEqual(probe.poll(self.spark, self.engine), "controller_no_result")
+
+    def test_only_the_unowned_controllers_own_roster_entry_is_allowed(self):
+        probe, cb = self.begin()
+        self.pc.PlayerReplicationInfo = object()
+        self.world.GRI.PRIArray = [self.pc.PlayerReplicationInfo]
+        self.assertEqual(probe.poll(self.spark, self.engine), "waiting")
+        self.world.GRI.PRIArray = [object()]
+        self.assertEqual(probe.poll(self.spark, self.engine), "controller_context_lost")
+
+    def test_no_travel_for_any_controller_outcome(self):
+        from experiments.windows import private_session as session
+        probe = Record(menu_probe=Mock())
+        with patch.dict(os.environ, {"BL2_SPARK_CONTROLLER": "1"}, clear=True):
+            for value in (None, True, False):
+                probe.menu_probe.return_value = value
+                self.assertIs(session.PrivateSession.release_menu(probe, self.world, self.engine), False)
+
+    def test_listener_only_in_controller_test_and_only_on_its_own_movie(self):
+        with self.assertRaises(ValueError):
+            runner.launch(None, False, spark_menu=True, menu_listener=True)
+        controller = self.pc
+        method = "WillowGame.WillowPlayerController:AddDownloadPatcherFilesCompleteDelegate"
+        fields = [prop("Complete", "DelegateProperty", Signature=declaration("Callback"))]
+        controller.AddDownloadPatcherFilesCompleteDelegate = Mock(func=declaration(method, fields))
+        cls = Record(ClassDefaultObject=object())
+        movie = Record(Class=cls, **{k: Mock(func=declaration(sp._PRESS + ":" + k))
+                                     for k in ("GotoNextStartupStep", "PatcherDownloadProcessComplete")})
+        self.hooks.Block = object()
+        self.hooks.Type.PRE = 0
+        self.sdk.find_class.side_effect = lambda name: cls if name == sp._PRESS else self.cls
+        self.sdk.construct_object = Mock(return_value=movie)
+        with patch.dict(os.environ, {"BL2_MENU_LISTENER": "1"}, clear=True):
+            probe = self.probe()
+            self.assertEqual(probe.poll(self.spark, self.engine), "waiting")
+            controller.DownloadPatcherFiles.assert_not_called()
+            probe.since -= 5
+            self.assertEqual(probe.poll(self.spark, self.engine), "waiting")
+            cb = {v.args[0].partition(":")[-1]: v.args[3] for v in self.hooks.add_hook.call_args_list}
+            controller.DownloadPatcherFiles.assert_called_once_with()
+            controller.AddDownloadPatcherFilesCompleteDelegate.assert_called_once_with(movie.PatcherDownloadProcessComplete)
+            movie.PatcherDownloadProcessComplete.assert_not_called()
+            self.assertIsNone(cb["GotoNextStartupStep"](controller, None, None, None))
+            self.assertIs(cb["GotoNextStartupStep"](movie, None, None, None), self.hooks.Block)
+            self.assertIsNone(cb["PatcherDownloadProcessComplete"](movie, None, None, None))
+            self.assertTrue(probe.listener.completed)
+            self.assertFalse(probe.notified)
+
+
 class SparkTrialTests(unittest.TestCase):
     def setUp(self):
         prefix = "GearboxFramework.SparkInterfaceImpl:"
@@ -106,6 +330,134 @@ class SparkTrialTests(unittest.TestCase):
 
     def tick(self, approved=True, free=True):
         self.trial.tick(self.world, self.engine, approved=approved, free=free)
+
+    def setup_files(self):
+        self.enterContext(patch.dict(os.environ, {"BL2_SPARK_PROBE": "1", "BL2_SPARK_FILES": "1"}, clear=True))
+        def method(kind, name, args=()):
+            fn = declaration(kind + ":" + name, args)
+            fn.FunctionFlags = 0
+            return Mock(func=fn)
+        default = Record(**{k: method(sp._PRESS, k) for k in (
+            "DownloadPatcherFiles", "GotoNextStartupStep", "PatcherDownloadProcessComplete")})
+        cls = Record(ClassDefaultObject=default)
+        self.movie = Record(Class=cls, DownloadPatcherFiles=method(sp._PRESS, "DownloadPatcherFiles"))
+        self.hooks.Block = object()
+        self.hooks.Type.PRE = 0
+        self.trial.sdk.find_class = Mock(return_value=cls)
+        self.trial.sdk.find_all = Mock(return_value=[])
+        self.trial.sdk.construct_object = Mock(return_value=self.movie)
+        self.spark.SetTmsComplete = method(sp._SPARK_IMPL, "SetTmsComplete")
+        self.spark.IsTmsComplete = method(sp._SPARK_IMPL, "IsTmsComplete",
+                                         [prop("ReturnValue", "BoolProperty", 128 | 1280)])
+        self.spark.IsTmsComplete.return_value = False
+
+    def file_callbacks(self):
+        return {v.args[0].partition(":")[-1]: v.args[3] for v in self.hooks.add_hook.call_args_list}
+
+    def test_only_stock_files_then_two_native_confirmations_before_spark(self):
+        self.setup_files()
+        self.tick()
+        cb = self.file_callbacks()
+        self.assertIsNone(cb["GotoNextStartupStep"](object(), None, None, None))
+        self.assertIs(cb["GotoNextStartupStep"](self.movie, None, None, None), self.hooks.Block)
+        self.assertIs(cb["CreateSession"](self.movie, None, None, None), self.hooks.Block)
+        self.spark.IsTmsComplete.return_value = True
+        cb["SetTmsComplete"](object(), None, None, None)
+        cb["PatcherDownloadProcessComplete"](object(), None, None, None)
+        self.tick()
+        self.tick()
+        self.request.assert_not_called()
+        self.assertIsNone(cb["SetTmsComplete"](self.spark, None, None, None))
+        self.tick()
+        self.tick()
+        self.request.assert_not_called()
+        self.assertIsNone(cb["PatcherDownloadProcessComplete"](self.movie, None, None, None))
+        self.tick()
+        self.request.assert_not_called()
+        self.tick()
+        self.request.assert_called_once_with(0, None, None, None)
+        self.movie.DownloadPatcherFiles.assert_called_once_with()
+        self.spark.SetTmsComplete.assert_not_called()
+        self.movie.Class.ClassDefaultObject.DownloadPatcherFiles.assert_not_called()
+        self.assertNotIn(SECRET, json.dumps(self.rows))
+
+    def test_files_timeout_is_terminal(self):
+        self.setup_files()
+        self.tick()
+        self.trial.startup.since -= 46
+        self.tick()
+        self.tick()
+        self.assertEqual(self.trial.phase, "startup_timeout")
+        self.trial.sdk.construct_object.assert_called_once_with(self.movie.Class, self.engine)
+        self.movie.DownloadPatcherFiles.assert_called_once_with()
+        self.spark.SetTmsComplete.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_return_to_title_ui_without_tms_is_not_success(self):
+        self.setup_files()
+        self.tick()
+        cb = self.file_callbacks()
+        cb["GotoNextStartupStep"](self.movie, None, None, None)
+        cb["PatcherDownloadProcessComplete"](self.movie, None, None, None)
+        self.tick()
+        self.assertEqual(self.trial.phase, "finished_without_tms")
+        self.assertFalse(self.trial.sent)
+        self.spark.SetTmsComplete.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_files_stop_if_server_is_no_longer_empty(self):
+        self.setup_files()
+        self.engine.GamePlayers.append(object())
+        self.tick()
+        self.movie.DownloadPatcherFiles.assert_not_called()
+        self.engine.GamePlayers.clear()
+        self.tick()
+        self.tick(free=False)
+        self.assertEqual(self.trial.phase, "context_changed")
+        self.request.assert_not_called()
+
+    def test_files_only_on_an_unopened_instance(self):
+        self.setup_files()
+        self.trial.sdk.find_all.return_value = [Record(Name=SECRET)]
+        self.tick()
+        self.assertEqual(self.trial.phase, "title_screen_busy")
+        self.trial.sdk.construct_object.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_files_do_not_start_when_navigation_guard_fails(self):
+        self.setup_files()
+        self.hooks.has_hook.return_value = False
+        self.tick()
+        self.assertEqual(self.trial.phase, "startup_guard_unavailable")
+        self.movie.DownloadPatcherFiles.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_files_incompatible_modes(self):
+        for options in ({}, dict(spark_menu=True, spark_only=True), dict(spark_private=True),
+                        dict(spark_only=True, title_read=True), dict(inspect_offline=True)):
+            with self.assertRaises(ValueError):
+                runner.launch(None, False, startup_files=True, **options)
+
+    def test_menu_rechecks_occupancy_and_waits_for_real_result(self):
+        from experiments.windows import private_session as session
+        self.setup_files()
+        os.environ["BL2_SPARK_PROBE"] = "menu"
+        probe = Record(spark_test=None, sdk=self.trial.sdk, create=False, log=lambda **v: self.rows.append(v))
+        api = Record(CurrentGameState=0, GetGameSettings=Mock(return_value=None), CreateOnlineGame=Mock())
+        player = Record(GetLoginStatus=lambda index: "LS_LoggedIn")
+        self.world.Game.OnlineSub = Record(Sessions=[], PlayerInterface=player, GameInterface=api)
+        self.world._path_name = lambda: "MenuMap.TheWorld"
+        with patch.object(session, "SparkTrial", sp.SparkTrial, create=True):
+            step = session.PrivateSession.menu_probe
+            self.assertIs(step(probe, self.world, self.engine), False)
+            self.assertIs(step(probe, self.world, self.engine), False)
+            self.movie.DownloadPatcherFiles.assert_called_once_with()
+            probe.next_files = 0
+            self.world.Game.OnlineSub.Sessions.append(object())
+            self.assertIsNone(step(probe, self.world, self.engine))
+            self.assertEqual(probe.spark_test.phase, "context_changed")
+            api.CreateOnlineGame.assert_not_called()
+            self.request.assert_not_called()
 
     def test_one_call_and_no_invented_ack(self):
         self.tick()
