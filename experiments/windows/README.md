@@ -2,6 +2,8 @@
 
 **Caustic Caverns** · Il dedicato senza giocatori locali ha annunciato quattro posti liberi in LAN isolata. La prova online si è fermata prima della pubblicazione su SHiFT. Il test non conferma quattro ingressi contemporanei. [Risultati delle chiamate native di login](SPARK.md#verifica-del-login-dedicato-a-caustic-caverns).
 
+**Server della comunità** · Il [ponte per la modalità LAN](COMMUNITY.md) collega il dedicato a un programma PowerShell sul PC di ogni ospite. Il prototipo gestisce quattro canali e misura i posti liberi direttamente nel gioco. L’accesso da Internet resta da collaudare.
+
 **Prove online** — La [diagnostica Spark e SHiFT](SPARK.md) documenta il confronto con una lobby a inviti. Il dedicato arriva a The Dust senza giocatore locale. L’ingresso da GeForce NOW e la visibilità dei proiettili in quella sessione restano da verificare.
 
 Questa guida riguarda il ramo [`windows-native`](https://github.com/calanchidiskelos/bl2-dedicated-linux/tree/windows-native). Per Ubuntu con Steam e Proton consultare il [laboratorio Linux su `main`](https://github.com/calanchidiskelos/bl2-dedicated-linux/blob/main/docs/LABORATORIO.md).
@@ -65,13 +67,14 @@ Il gioco ha registrato i sei blocchi, compreso `Engine.GameInfo:DoTravelTheWorld
 A 65,7 e 71,7 secondi la sessione era attiva con `bIsLanMatch=1`,
 `NumPublicConnections=4`, `NumOpenPublicConnections=4` e
 `NumPrivateConnections=0`. La misura riguarda la disponibilità a vuoto.
-Il monitor attuale segue un solo ospite per inventario e uscita.
+Il profilo LAN `caverns4` aggiorna il conteggio complessivo dei giocatori.
+La diagnosi dettagliata dell’inventario e dell’uscita segue un solo ospite.
 Restano da verificare gli ingressi simultanei e la permanenza degli altri
 giocatori dopo una disconnessione.
 
 ## 1. Verifica senza gioco
 
-Usare Python 3.12 a 64 bit e Git for Windows disponibile nel `PATH`. Eseguire i comandi PowerShell dalla radice del progetto. `python` indica l'interprete 3.12. I test usano solo la libreria standard, dati sintetici e una copia temporanea dei sorgenti. Non occorrono Steam, il gioco, il salvataggio, GNU patch o WSL.
+Usare Python 3.12 a 64 bit e Git for Windows disponibile nel `PATH`. Eseguire i comandi PowerShell dalla radice del progetto. `python` indica l'interprete 3.12. I test usano dati sintetici, una copia temporanea dei sorgenti e connessioni locali di prova. Il test TLS con certificato temporaneo viene saltato se manca il pacchetto facoltativo `cryptography`. Non occorrono Steam, il gioco, il salvataggio, GNU patch o WSL.
 
 ```powershell
 python -B -X utf8 -m unittest discover -s experiments/windows -p 'test_*.py' -q

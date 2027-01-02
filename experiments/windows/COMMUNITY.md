@@ -1,0 +1,65 @@
+# Caustic Caverns con accesso dalla modalità LAN
+
+Il dedicato esegue il processo di Borderlands 2 nella VM in modalità server, senza finestra di gioco e senza personaggio dell’host. Il gestore sceglie la mappa all’avvio. Il profilo `caverns4` mantiene `Caverns_P` con quattro posti per gli ospiti.
+
+Questo prototipo usa la ricerca LAN del gioco. Non registra la sessione su SHiFT. Ogni partecipante deve poter eseguire il client PowerShell sullo stesso Windows che esegue il gioco. Un browser che mostra GeForce NOW non soddisfa questo requisito. Il progetto non distribuisce file di gioco, account o salvataggi. Servono installazioni autorizzate e compatibili.
+
+## Stato del collaudo
+
+| Prova | Risultato |
+| --- | --- |
+| Processo dedicato nella VM | 0 giocatori locali, 0 ospiti, 4 posti LAN liberi e controlli di viaggio attivi |
+| Ponte sulla VPS con scheda interna della VM | Quattro canali riservati, quinto respinto, nessun datagramma inviato al gioco |
+| Ponte su loopback con servizi UDP simulati | Ricerca e gioco su porte distinte, isolamento di quattro connessioni, rilascio e riutilizzo di un posto |
+| TLS su loopback | Collegamenti con certificato temporaneo, quattro sessioni e rifiuto della quinta |
+| Windows PowerShell e ponte su loopback | Ricerca, risposta e due scambi di gioco fino a 4096 byte con processo e rete di prova |
+| Ingresso in Caustic Caverns tramite il ponte | Da verificare con un client reale, quindi con quattro, compresi viaggio, movimento, proiettili, uscita e rientro |
+
+Il precedente [ingresso in The Dust](README.md) riguardava un solo ospite su una rete interna. Un canale aperto può appartenere a un giocatore ancora al menu. Per confermare l’ingresso servono la registrazione nel mondo, il caricamento del personaggio e la verifica dal PC.
+
+## Per il giocatore
+
+Usare un PC Windows con PowerShell 5.1 e la propria copia del gioco. L’indirizzo seguente è solo un esempio. Occorre un servizio attivo e il nome DNS fornito dal gestore.
+
+1. Avviare Borderlands 2 da Steam, attendere il menu e il caricamento dei DLC, scegliere il personaggio. Per il collaudo usare una copia di prova con backup dei salvataggi.
+2. Dalla cartella del client eseguire `.\BL2-Community.ps1 -Server bl2.example.org` in PowerShell. Il client verifica il certificato del server. Non richiede password Steam o credenziali della VPS.
+3. A «Canale pronto» scegliere **LAN → Trova partite** entro tre minuti. Selezionare la partita di Caustic Caverns appena appare. Il ponte attende traffico di gioco entro 90 secondi dalla risposta.
+4. Lasciare aperto PowerShell mentre si gioca. Uscire dalla partita prima di chiudere il ponte con Ctrl+C. Per una nuova ricerca avviare di nuovo lo script.
+
+## Per chi gestisce il server
+
+Dalla radice del ramo `windows-native` usare Python 3.12. Il generatore verifica il modello `BL2-LAN.ps1` e scrive un nuovo file senza sovrascrivere quello esistente. Distribuire solo il client e le istruzioni ai giocatori.
+
+```powershell
+python -I -B experiments/windows/community_client.py .\BL2-Community.ps1
+```
+
+Avviare il [profilo LAN caverns4](README.md#caustic-caverns-a-mappa-fissa) e controllare lo stato nella VM. Per le prove del ponte è necessario un collegamento interno dedicato tra VPS e VM. Il laboratorio usa la sottorete di esempio `192.0.2.48/30`, senza gateway nella VM. Limitare le comunicazioni al solo host `192.0.2.49` verso `192.0.2.50` sulle porte UDP 14001 e 7777 e alle risposte corrispondenti. Il firewall della VM deve consentire al processo dedicato di riceverle. Evitare NAT e inoltri pubblici di queste porte.
+
+```powershell
+python -I -B experiments/windows/community_bridge.py --check-link
+python -I -B experiments/windows/community_bridge.py
+```
+
+Il primo comando verifica la prenotazione dei socket, senza verificare le risposte del gioco. Il secondo resta in ascolto solo su `127.0.0.1:17777`. In questa configurazione usare `.\BL2-Community.ps1 -LocalProbe` sullo stesso computer del ponte. In locale la normale ricerca LAN potrebbe vedere anche il server direttamente. Verificare che aumentino i contatori di ricerca e di gioco del ponte. Al termine fermare il processo e ripristinare l’isolamento della VM.
+
+### Collaudo remoto controllato
+
+La modalità remota richiede una specifica interfaccia IPv4 della VPS, un nome DNS, un certificato valido per quel nome e una chiave PEM leggibile solo dal servizio. Tenere la chiave fuori dal repository. Preparare separatamente il firewall per TCP 17777, iniziando dal solo PC di collaudo. Il comando non modifica firewall, DNS o Hyper-V. Usare un account di servizio senza privilegi amministrativi. Esempio con variabili da impostare sulla VPS.
+
+```powershell
+python -I -B experiments/windows/community_bridge.py --publish --bind $IndirizzoVps --cert $CatenaPem --key $ChiavePem
+```
+
+Il ponte accetta al massimo quattro collegamenti attivi, con una porta UDP dedicata per ricerca e una per gioco per ciascun ospite. Le destinazioni sono fisse. TLS autentica il server al client. Il ponte non autentica i singoli giocatori e un utente può occupare più posti. Prima dell’apertura generale restano da collaudare la gestione degli abusi, la latenza del trasporto TCP e gli ingressi simultanei. I controlli di licenza, DLC e compatibilità restano quelli del gioco.
+
+## Conteggio dei posti
+
+Il sensore aggiorna `sdk_mods/community_status.json` nella VM circa ogni due secondi, indipendentemente dal limite delle registrazioni diagnostiche. Il supervisore controlla processo e freschezza entro 15 secondi e riporta il risultato in `status.json`. Usa il tempo monotono della VM. Non confrontare quel valore con l’orologio della VPS.
+
+- `open` indica che giocatori, identità replicate e posti LAN concordano e c’è spazio.
+- `full` indica quattro giocatori e zero posti. Il server è pronto ma non accetta altri ospiti.
+- `transition` indica contatori discordanti, per esempio durante un ingresso.
+- `unavailable` indica che manca un requisito della sessione. `unknown` indica una lettura assente, scaduta o non valida.
+
+Controllare anche la freschezza di `checked_at` e il processo del supervisore. Un ultimo file di stato può sopravvivere a un arresto. Il ponte conta le proprie connessioni separatamente e non legge dati dei personaggi.

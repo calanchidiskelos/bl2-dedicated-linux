@@ -52,8 +52,7 @@ def _caverns(source, profile):
          "elif loaded!=len(requested) or visible!=loaded:return")
     capacity = 4 if profile == "caverns4" else 1
     if capacity == 4:
-        # Empty-world capacity measurement only. Keep the one-guest and
-        # private-online profiles untouched. Do not write open-slot counters.
+        # Keep the one-guest profile untouched. Never write open-slot counters.
         for marker, count in (("world.Game.MaxPlayers!=1", 10), ("int(world.Game.MaxPlayers)==1", 1),
                               (OPTIONS, 3), ("NumPublicConnections=1", 1)):
             if source.count(marker) != count:
@@ -65,6 +64,18 @@ def _caverns(source, profile):
     once("        LAN.observe(world,engine)\n    if (TRAVEL_TARGET",
          "        if FIXED_TRAVEL.ready(world,engine):\n"
          "            LAN.observe(world,engine)\n    if (TRAVEL_TARGET")
+    if capacity == 4:
+        status = Path(__file__).with_name("community_status.py").read_text(encoding="utf-8")
+        # PrivateSession derives from LanSession. Check the exact class before
+        # creating a LAN heartbeat, including in the four-slot online preflight.
+        once("travel_attempted=False\nLIFECYCLE=", status +
+             "\nCOMMUNITY_STATUS = (CommunityStatus(unrealsdk, FIXED_TRAVEL, DEST.with_name('community_status.json'))"
+             "\n                    if type(LAN) is LanSession else None)\ntravel_attempted=False\nLIFECYCLE=")
+        once("        global last\n        if count>=MAX_ROWS:return",
+             "        global last\n"
+             "        if COMMUNITY_STATUS is not None and event=='Engine.GameInfo:Timer':\n"
+             "            COMMUNITY_STATUS.poll(obj)\n"
+             "        if count>=MAX_ROWS:return")
     return source
 
 

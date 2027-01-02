@@ -142,14 +142,42 @@ class Reuse(unittest.TestCase):
 
     def test_reuse_archives_telemetry_only(self):
         trial, files, control, log = self.trial_setup()
+        snapshot = trial / "sdk_mods/community_status.json"
+        snapshot.write_bytes(b"old")
         telemetry = trial / "sdk_mods/world.jsonl"
         telemetry.write_bytes(b"previous")
         with patch.object(run.lab, "EXE_SHA", hashlib.sha256(b"test").hexdigest()):
             self.assertEqual(run.reuse_copy(self.root, files, control, log), trial)
         self.assertFalse(log.exists() or telemetry.exists())
+        self.assertFalse(snapshot.exists())
+        self.assertEqual((control.path / "previous/community_status.json").read_bytes(), b"old")
         self.assertEqual((control.path / "previous/Launch.log").read_bytes(), b"old")
         self.assertEqual((control.path / "previous/world.jsonl").read_bytes(), b"previous")
         self.assertEqual((trial / "sdk_mods/__main__.py").read_bytes(), b"fixture")
+
+    def test_control_tracks_four_live_slots_and_forgets_stale_counts(self):
+        from experiments.windows.community_status import _cs_snapshot
+        watch = run.ServerControl.__new__(run.ServerControl)
+        watch.path, watch.pid = self.root, 123
+        file = self.root / "community_status.json"
+        def update():
+            state = run.community_sample(self.root, watch.pid)
+            watch.write("serving", dict(capacity_four=True, **state))
+            return json.loads((watch.path / "status.json").read_text())
+        self.assertFalse(update()["ready"])
+        for count in (0, 1, 2, 3, 4, 3, 4, 0):
+            live = _cs_snapshot(watch.pid, run.time.monotonic(), 1, 0, count, count, 4-count, True, True)
+            file.write_text(json.dumps(live))
+            state = update()
+            self.assertTrue(state["ready"])
+            self.assertEqual(state["accepting"], count < 4)
+            self.assertEqual(state["empty"], count == 0)
+            self.assertEqual((state["players"], state["open_slots"]), (count, 4-count))
+        watch.pid += 1
+        expired = update()
+        self.assertFalse(expired["ready"] or expired["accepting"] or expired["empty"])
+        self.assertNotIn("players", expired)
+        self.assertNotIn("open_slots", expired)
 
     def test_reuse_rejects_modified_or_ambiguous_trial_before_archiving(self):
         trial, files, control, log = self.trial_setup()

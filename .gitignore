@@ -144,6 +144,14 @@
 !/experiments/windows/run_empty.py
 !/experiments/windows/test_run_empty.py
 !/experiments/windows/test_serve.py
+!/experiments/windows/community_bridge.py
+!/experiments/windows/community_client.py
+!/experiments/windows/community_status.py
+!/experiments/windows/test_community_bridge.py
+!/experiments/windows/test_community_client.py
+!/experiments/windows/test_community_status.py
+!/experiments/windows/test_community_tls.py
+!/experiments/windows/COMMUNITY.md
 !/experiments/windows/fixed_travel.py
 !/experiments/windows/test_fixed_travel.py
 !/experiments/windows/check_guest.py

@@ -289,7 +289,7 @@ def reuse_copy(local, files, control, log):
     archive = control.path / "previous"
     archive.mkdir()
     logs = [trial / "sdk_mods" / (key + ".jsonl") for key in (*check_empty.STREAMS, "map_start", "fixed_travel")]
-    for path in [*logs, log]:
+    for path in [*logs, trial / "sdk_mods/community_status.json", log]:
         if path.is_symlink() or path.resolve() != path:
             raise ValueError("Redirected diagnostic file")
         if path.exists():
@@ -337,6 +337,18 @@ def _replacement(trial, control, original, fixed, relative):
         backup.replace(path)
 
 
+def community_sample(observer, pid):
+    """Keep live occupancy distinct from initial proof that the server started empty."""
+    from experiments.windows.community_status import read_status
+    live = read_status(observer / "community_status.json", pid=pid)
+    if live is None:
+        return dict(heartbeat=False, empty=False, accepting=False, occupancy="unknown")
+    return dict(heartbeat=True, occupancy=live["state"], players=live["players"],
+                identities=live["identities"], capacity=4, available=live["available"],
+                open_slots=live["open_slots"], accepting=live["state"] == "open",
+                empty=live["ready"] and live["players"] == 0)
+
+
 class ServerControl:
     """Local supervision of a single run. Only publish fixed labels and measurements."""
     def __init__(self, path):
@@ -358,7 +370,16 @@ class ServerControl:
             raise ValueError("Server control directory changed")
         state = {key: value for key, value in (sample or {}).items()
                  if type(value) is bool or (key in ("exit_code", "winerror") and type(value) is int)}
-        state.update(phase=phase, ready=phase == "serving", pid=self.pid, checked_at=int(time.time()))
+        ready = phase == "serving"
+        if ready and sample and sample.get("capacity_four") is True:
+            for key in ("players", "identities", "capacity", "available", "open_slots"):
+                value = sample.get(key)
+                if type(value) is int and 0 <= value <= 4:
+                    state[key] = value
+            mode = sample.get("occupancy")
+            state["occupancy"] = mode if mode in ("open", "full", "transition", "unavailable") else "unknown"
+            ready = state.get("heartbeat") is True and mode in ("open", "full")
+        state.update(phase=phase, ready=ready, pid=self.pid, checked_at=int(time.time()))
         with tempfile.NamedTemporaryFile(mode="w", dir=self.path, delete=False, encoding="ascii") as output:
             json.dump(state, output, sort_keys=True)
         # A concurrent Windows reader may briefly hold the previous file open.
@@ -446,9 +467,10 @@ def observe(process, log, observer, steam_pid, timeout=205, *, control=None, gam
                     return status
                 serving = True
         if control:
+            current = community_sample(observer, process.pid) if serving and fixed and capacity == 4 else {}
             control.write("serving" if serving else "starting",
                           dict(status, game_udp=bool(sample["game"]), beacon_udp=bool(sample["beacon"]),
-                               capacity_four=capacity == 4, fixed_map=fixed))
+                               capacity_four=capacity == 4, fixed_map=fixed, **current))
         time.sleep(2 if serving else 0.5)
     if control:
         return dict(status, ready=False, child_exited=process.poll() is not None, timed_out=not serving and time.monotonic() >= end)
@@ -543,7 +565,7 @@ def main():
     lab.inputs(run)
     run.add_argument("--serve", action="store_true", help="Keep the verified offline child running under supervision")
     run.add_argument("--caverns", action="store_true", help="Fixed Caustic Caverns, with server-side travel guards")
-    run.add_argument("--capacity", type=int, choices=(1, 4), default=1, help="Four-slot measurement only in Caverns")
+    run.add_argument("--capacity", type=int, choices=(1, 4), default=1, help="Four live slots only in Caverns")
     run.add_argument("--reuse-trial", action="store_true", help="Use the verified copy from the BL2Test offline trial")
     run.add_argument("--private-adapter", action="store_true", help="Require the isolated BL2Test Hyper-V adapter")
     run.add_argument("--control-dir", type=Path, help="New directory under LOCALAPPDATA for status.json and STOP")
