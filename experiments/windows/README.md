@@ -6,7 +6,6 @@ Questa guida prepara un **server dedicato Windows senza personaggio dell’host*
 | --- | --- |
 | Caustic Caverns con quattro posti LAN | Verificati l’avvio a vuoto e l’ingresso di un ospite di livello 50 tramite il ponte locale. Quattro ingressi simultanei restano da provare. |
 | Partita pubblica online, accessibile dal gioco senza LAN | Obiettivo del progetto. Sul dedicato `StartProcess` ha restituito `false` e Spark non ha completato TMS. La partita non compare nel matchmaking SHiFT. [Diagnosi online](SPARK.md). |
-| Ingresso da GeForce NOW | Da verificare. Il [ponte attuale](COMMUNITY.md) richiede PowerShell sul PC che esegue il gioco. Un browser collegato a GeForce NOW non può eseguire il ponte sul PC remoto. |
 
 ## Caustic Caverns a mappa fissa
 
@@ -44,6 +43,8 @@ I comandi di avvio del progetto passano già la risoluzione 720 × 576 al **dedi
 | --- | --- |
 | `input\Save0003.sav` | Riferimento di campagna del dedicato, incluso nello ZIP e nei sorgenti. Non contiene un personaggio giocabile. |
 | `input\willow2-sdk.zip` | Archivio originale [Willow2 SDK v3.8](https://github.com/bl-sdk/willow2-mod-manager/releases/tag/v3.8). Scaricarlo separatamente e lasciarlo compresso. |
+
+Il [catalogo Willow2 per BL2 e TPS](https://bl-sdk.github.io/willow2-mod-db/) raccoglie istruzioni, FAQ e strumenti per gli sviluppatori. Per questa prova conservare l’installazione Steam originale e usare l’archivio **v3.8** indicato sopra. Lo ZIP v3.8 include già `unrealsdk.dll` e `pyunrealsdk.dll`. Non occorre installare Unreal Engine 3 o scaricare UnrealSDK separatamente. Il programma di avvio verifica il file e prepara una copia separata del gioco. Agli ospiti non servono mod aggiuntive.
 
 Il riferimento viene letto per ricostruire la campagna. Tenerlo fuori da `SaveData` e dalle cartelle Steam. Deve essere un salvataggio PC di livello 50, UVHM OP0, con 287 missioni completate, nessuna attiva e 73 stazioni distinte. L’elenco deve comprendere `Interlude` e `Sanctuary`, con `Sanctuary` come ultima stazione. Questi sono dati del diario. La mappa all’avvio resta Caustic Caverns.
 

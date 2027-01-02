@@ -2,7 +2,7 @@
 
 Il dedicato esegue il processo di Borderlands 2 nella VM in modalità server, senza finestra di gioco e senza personaggio dell’host. Caustic Caverns è l’unica mappa offerta ai giocatori. Il profilo `caverns4` mantiene `Caverns_P` con quattro posti per gli ospiti.
 
-Questo prototipo usa la ricerca LAN del gioco. Non registra la sessione su SHiFT. Ogni partecipante deve poter eseguire il client PowerShell sullo stesso Windows che esegue il gioco. Un browser che mostra GeForce NOW non soddisfa questo requisito. Lo ZIP del server contiene un riferimento di campagna esclusivo per il dedicato. Il giocatore deve lasciare intatti gli slot dei personaggi sul PC. Servono installazioni autorizzate e compatibili.
+Questo prototipo usa la ricerca LAN del gioco. Non registra la sessione su SHiFT. Ogni partecipante deve poter eseguire il client PowerShell sullo stesso Windows che esegue il gioco. Lo ZIP del server contiene un riferimento di campagna esclusivo per il dedicato. Il giocatore deve lasciare intatti gli slot dei personaggi sul PC. Servono installazioni autorizzate e compatibili.
 
 ## Stato del collaudo
 

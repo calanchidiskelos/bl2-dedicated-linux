@@ -22,7 +22,6 @@ Il server pubblico senza LAN è ancora in sviluppo.
 
 Il client verifica il certificato del server. Non chiede le credenziali di
 Steam. Non copiare il riferimento Save0003.sav del server tra i personaggi.
-Con GeForce NOW lo script non può girare sul computer remoto del gioco.
 
 Guida e limiti del collaudo
-https://github.com/calanchidiskelos/bl2-dedicated-linux/blob/main/experiments/windows/COMMUNITY.md
+https://github.com/calanchidiskelos/bl2-dedicated-windows/blob/main/experiments/windows/COMMUNITY.md

@@ -2,7 +2,7 @@
 
 **Obiettivo in sviluppo** — Consentire a tutti di entrare online senza usare la LAN. L’unica mappa del server è Caustic Caverns. Le altre mappe citate documentano prove precedenti.
 
-**Stato del collaudo del 1° gennaio 2027** — Un ospite è entrato in LAN. Su Caustic Caverns il dedicato registra per breve tempo un utente locale senza personaggio. La registrazione si perde prima dell’autenticazione SHiFT. La pubblicazione, l’ingresso da GeForce NOW e gli spari visti dall’ospite restano da verificare.
+**Stato del collaudo del 1° gennaio 2027** — Un ospite è entrato in LAN. Su Caustic Caverns il dedicato registra per breve tempo un utente locale senza personaggio. La registrazione si perde prima dell’autenticazione SHiFT. Restano da verificare la pubblicazione su SHiFT, l’ingresso di un ospite online e la visibilità degli spari dal suo PC.
 
 ## Cosa ha mostrato il confronto
 

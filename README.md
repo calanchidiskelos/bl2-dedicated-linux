@@ -4,16 +4,16 @@
 
 **L’obiettivo è aprire il server online a tutti, senza LAN**, direttamente dal matchmaking ufficiale SHiFT. La registrazione pubblica del dedicato è ancora in sviluppo.
 
-Oggi il collaudo usa **LAN → Trova partite** e un ponte di prova per Windows. Un ospite reale è entrato a Caustic Caverns con il proprio personaggio di livello 50 e l’inventario. Restano da verificare quattro giocatori simultanei, il rientro a caldo, le uscite di zona e la visibilità degli impatti. GeForce NOW non può usare il client locale del ponte.
+Oggi il collaudo usa **LAN → Trova partite** e un ponte di prova per Windows. Un ospite reale è entrato a Caustic Caverns con il proprio personaggio di livello 50 e l’inventario. Restano da verificare quattro giocatori simultanei, il rientro a caldo, le uscite di zona e la visibilità degli impatti.
 
 ## Download
 
 | File | A chi serve |
 | --- | --- |
-| [Server Windows · Caustic Caverns (ZIP)](https://github.com/calanchidiskelos/bl2-dedicated-linux/raw/refs/heads/main/downloads/BL2-Server-Windows-Caustic-Caverns.zip) | Al gestore del server fisico. Include sorgenti, guida, controlli, ponte e riferimento di campagna. |
-| [Client di prova per Windows (ZIP)](https://github.com/calanchidiskelos/bl2-dedicated-linux/raw/refs/heads/main/downloads/BL2-Community-Windows.zip) | Ai giocatori su PC per le prove concordate con il gestore del ponte LAN. |
-| [Save0003.sav](https://github.com/calanchidiskelos/bl2-dedicated-linux/raw/refs/heads/main/input/Save0003.sav) | Già incluso nello ZIP del server in `input`. Serve solo per inizializzare il mondo. |
-| [SHA-256 dei download](https://github.com/calanchidiskelos/bl2-dedicated-linux/blob/main/downloads/SHA256SUMS.txt) | Per verificare gli archivi e il riferimento prima dell’uso. |
+| [Server Windows · Caustic Caverns (ZIP)](https://github.com/calanchidiskelos/bl2-dedicated-windows/raw/refs/heads/main/downloads/BL2-Server-Windows-Caustic-Caverns.zip) | Al gestore del server fisico. Include sorgenti, guida, controlli, ponte e riferimento di campagna. |
+| [Client di prova per Windows (ZIP)](https://github.com/calanchidiskelos/bl2-dedicated-windows/raw/refs/heads/main/downloads/BL2-Community-Windows.zip) | Ai giocatori su PC per le prove concordate con il gestore del ponte LAN. |
+| [Save0003.sav](https://github.com/calanchidiskelos/bl2-dedicated-windows/raw/refs/heads/main/input/Save0003.sav) | Già incluso nello ZIP del server in `input`. Serve solo per inizializzare il mondo. |
+| [SHA-256 dei download](https://github.com/calanchidiskelos/bl2-dedicated-windows/blob/main/downloads/SHA256SUMS.txt) | Per verificare gli archivi e il riferimento prima dell’uso. |
 
 ### Trasferimento su un nuovo server dedicato
 
@@ -30,6 +30,7 @@ Per ridurre il carico durante i test, sul **PC del giocatore** impostare i detta
 
 - [Compatibilità DLC, caricamento del personaggio e spari](experiments/windows/NOTE-TECNICHE.md)
 - [Stato delle prove online con Spark e SHiFT](experiments/windows/SPARK.md)
+- [Catalogo delle mod e guida all’SDK Willow2](https://bl-sdk.github.io/willow2-mod-db/) per consultare le FAQ e gli strumenti di sviluppo. Per partecipare ai test non occorre installare mod.
 
 Per eseguire i test da PowerShell nella cartella estratta servono Python 3.12 e Windows PowerShell. La prova TLS con certificato temporaneo richiede anche il modulo Python `cryptography`. I test usano dati di prova e connessioni locali, senza avviare Steam o il gioco.
 
