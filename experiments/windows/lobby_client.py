@@ -8,11 +8,11 @@ import time
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from experiments.windows import lab_windows as lab, run_empty as base
+from experiments.windows import compose, lab_windows as lab, run_empty as base
 
 GAME = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Borderlands 2")
 MAIN = Path("sdk_mods/__main__.py")
-ARGS = ("-Windowed", "-ResX=640", "-ResY=360", "-NoStartupMovies", "-forcelogflush", "-nosound")
+ARGS = (*compose.WINDOW_ARGS, "-NoStartupMovies", "-forcelogflush", "-nosound")
 CHECK_INTERVAL = 12
 
 

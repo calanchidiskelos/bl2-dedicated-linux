@@ -7,6 +7,10 @@ Il server pubblico senza LAN è ancora in sviluppo.
    cartella. Per il test usa una copia di prova del personaggio. Conserva un
    backup dei salvataggi.
 2. Avvia il gioco da Steam, attendi il menu e scegli il personaggio.
+   Per ridurre il carico durante i test, imposta i dettagli grafici, le texture
+   e PhysX al minimo. Disattiva le ombre dinamiche e imposta il limite a 30 FPS.
+   Usa 720 × 576 in finestra. Se questa risoluzione manca nel menu, chiudi il
+   gioco e riavvialo con le opzioni -Windowed -ResX=720 -ResY=576.
 3. Apri Windows PowerShell 5.1 nella cartella del client. Con il nome DNS
    confermato dal gestore al posto di bl2.example.org esegui
 

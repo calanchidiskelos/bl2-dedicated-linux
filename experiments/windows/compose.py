@@ -16,8 +16,9 @@ CAVERN_LAYERS = tuple("Caverns_" + name for name in
                        ("Audio", "Combat", "Dynamic", "FX", "Light", "Skybox", "Top"))
 OPTIONS = "?dedicated=true?bIsLanMatch=true?MaxPlayers=1"
 # Borderlands2.exe receives the server command directly. Launcher.exe consumes -NoLauncher.
+WINDOW_ARGS = ("-Windowed", "-ResX=720", "-ResY=576")
 ARGS = ("server", TARGET + OPTIONS, "-log", "-forcelogflush", "-unattended",
-        "-NoStartupMovies", "-Windowed", "-ResX=640", "-ResY=360")
+        "-NoStartupMovies", *WINDOW_ARGS)
 RESUME = ("BL2_LAB_RESUME", "BL2_SELECTION_RECOVERY", "BL2_DELAY_REOPEN", "BL2_EARLY_RETURN")
 
 

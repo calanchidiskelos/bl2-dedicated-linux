@@ -283,7 +283,7 @@ class NativeProfileTests(unittest.TestCase):
 
     def test_native_command_starts_with_server_and_omits_launcher_switch(self):
         flags = ["-log", "-forcelogflush", "-unattended", "-NoStartupMovies",
-                 "-Windowed", "-ResX=640", "-ResY=360"]
+                 "-Windowed", "-ResX=720", "-ResY=576"]
         for profile, package, capacity in (("empty", "Interlude_P", 1), ("round50", "Interlude_P", 1),
                                            ("caverns", "Caverns_P", 1), ("caverns4", "Caverns_P", 4)):
             with self.subTest(profile=profile):

@@ -46,6 +46,8 @@ La sonda scrive `sdk_mods/community_play.json` durante la presenza di un solo pe
 
 Usare un PC Windows con PowerShell 5.1 e la propria copia del gioco. L’indirizzo seguente è solo un esempio. Occorre un servizio attivo e il nome DNS fornito dal gestore.
 
+Per ridurre il carico durante il collaudo, impostare i **dettagli grafici al minimo** e usare [720 × 576 in finestra con limite a 30 FPS](README.md#grafica-per-i-test). Il ponte PowerShell lascia invariate le impostazioni del gioco.
+
 1. Avviare Borderlands 2 da Steam, attendere il menu e il caricamento dei DLC, scegliere il personaggio. Per il collaudo usare una copia di prova con backup dei salvataggi.
 2. Dalla cartella del client eseguire `.\BL2-Community.ps1 -Server bl2.example.org` in PowerShell. Il client verifica il certificato del server. Non richiede password Steam o credenziali della VPS.
 3. A «Canale pronto» scegliere **LAN → Trova partite** entro tre minuti. Selezionare la partita di Caustic Caverns appena appare. Il ponte attende traffico di gioco entro 90 secondi dalla risposta.

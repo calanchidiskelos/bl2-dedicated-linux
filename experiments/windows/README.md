@@ -14,6 +14,21 @@ L’unica mappa giocabile è **Caustic Caverns** (`Caverns_P`). `MenuMap` e `Loa
 
 Il terminale può ancora mostrare destinazioni perché il diario conserva 73 stazioni. Restano da provare i blocchi con giocatori reali al terminale e alle uscite di zona. L’uscita personale al menu rimane disponibile.
 
+## Grafica per i test
+
+Per ridurre il carico durante le prove, soprattutto quando il PC del giocatore ospita anche la VM, usare queste impostazioni nel **client di Borderlands 2**.
+
+| Impostazione | Valore consigliato |
+| --- | --- |
+| Modalità e risoluzione | In finestra, **720 × 576** |
+| Dettagli grafici, texture e PhysX | Al minimo |
+| Ombre dinamiche | Disattivate |
+| Limite di fotogrammi | 30 FPS |
+
+Se il menu non propone 720 × 576, chiudere il gioco. In Steam aprire **Libreria → Borderlands 2 → Proprietà → Generali → Opzioni di avvio**. Annotare le opzioni esistenti, aggiungere `-Windowed -ResX=720 -ResY=576` e riavviare il gioco. Al termine della prova ripristinare le impostazioni precedenti.
+
+I comandi di avvio del progetto passano già la risoluzione 720 × 576 al **dedicato nella VM** e al client di prova della lobby. Il dedicato funziona senza una finestra di gioco interattiva. Per avviarlo non occorre aprire il menu grafico nella VM.
+
 ## 1. Preparare il server fisico e la VM
 
 1. **Sul server fisico** predisporre Windows x64 con Hyper-V, virtualizzazione hardware attiva, accesso alla console indipendente dalla rete e spazio per un checkpoint. Se l’installazione del ruolo richiede un riavvio, pianificarlo prima di iniziare. Lasciare intatta la rete di gestione dell’host.

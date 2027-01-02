@@ -22,6 +22,8 @@ Oggi il collaudo usa **LAN → Trova partite** e un ponte di prova per Windows. 
 3. Installare separatamente Steam, una copia autorizzata di Borderlands 2, Python 3.12 x64 e le librerie Visual C++ x86. Procurarsi l’archivio originale di Willow2 SDK v3.8 indicato nella guida. Usare un account di prova e mantenere la rete isolata durante il primo avvio.
 4. Verificare il profilo `caverns4`, poi avviare il server e controllare che tutti e quattro i posti siano liberi. Per una prova con un giocatore seguire la [guida del ponte LAN](experiments/windows/COMMUNITY.md).
 
+Per ridurre il carico durante i test, sul **PC del giocatore** impostare i dettagli grafici al minimo e usare una risoluzione bassa. Per le prossime prove usare [720 × 576 in finestra con limite a 30 FPS](experiments/windows/README.md#grafica-per-i-test).
+
 **Tenere `input\Save0003.sav` fuori da `SaveData`.** Il file contiene solo i dati che il server legge per ricostruire il mondo, con 287 missioni e 73 stazioni. È privo di personaggio giocabile, inventario e identificativi personali. Non serve ai giocatori. Il pacchetto non contiene file del gioco, credenziali, profili Steam, immagini della VM o chiavi private.
 
 ## Sviluppo e verifiche
