@@ -65,6 +65,69 @@ function Wait-ChannelTask([Threading.Tasks.Task] $Task) {
 
 """
 
+# The Windows client must check ownership while the short-lived search socket is
+# still open. Keep this replacement separate from the pinned cross-platform lab.
+_UDP_OWNER = r"""# Verifica la porta nella tabella UDP IPv4 locale senza passare da CIM.
+if (-not ('Bl2Community.UdpOwner' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace Bl2Community {
+    public static class UdpOwner {
+        [DllImport("iphlpapi.dll")]
+        private static extern uint GetExtendedUdpTable(
+            [Out] byte[] buf, ref int length, bool ordered, int family, int table, uint reserved);
+        public static bool Owns(int pid, int port) {
+            int length = 16384;
+            for (int attempt = 0; attempt < 3 && length >= 4 && length <= 4194304; ++attempt) {
+                byte[] buf = new byte[length];
+                // AF_INET, UDP_TABLE_OWNER_PID. Retry only on ERROR_INSUFFICIENT_BUFFER.
+                uint result = GetExtendedUdpTable(buf, ref length, false, 2, 1, 0);
+                if (result == 122) continue;
+                if (result != 0 || length < 4 || length > buf.Length) return false;
+                int count = BitConverter.ToInt32(buf, 0);
+                if (count < 0 || count > (length - 4) / 12) return false;
+                // Each IPv4 owner row has address, network-order port and PID.
+                for (int i = 4; i < 4 + 12 * count; i += 12) {
+                    if (port == (buf[i + 4] << 8 | buf[i + 5]) &&
+                        BitConverter.ToInt32(buf, i + 8) == pid) return true;
+                }
+                return false;
+            }
+            return false;
+        }
+    }
+}
+'@
+}
+$cache = @{}
+function Test-GamePort([int] $Number) {
+    if ($game.HasExited -or $Number -lt 1 -or $Number -gt 65535) { return $false }
+    if ($Number -ne 14001 -and $cache.ContainsKey($Number) -and
+        $cache[$Number] -gt $clock.Elapsed.TotalSeconds) { return $true }
+    if (-not [Bl2Community.UdpOwner]::Owns($game.Id, $Number) -or $game.HasExited) { return $false }
+    $cache[$Number] = $clock.Elapsed.TotalSeconds + 1
+    return $true
+}
+
+"""
+
+_LAN_ENDPOINT = r"""# Solo la risposta LAN indica al gioco dove inviare i datagrammi.
+# Accetta esclusivamente 192.0.2.50:7777 in ordine di rete all'offset 16.
+function Set-LoopbackEndpoint([byte[]] $Packet, [int] $Length) {
+    if ($null -eq $Packet -or $Length -lt 22 -or $Length -gt 4096 -or $Length -gt $Packet.Length -or
+        $Packet[16] -ne 192 -or $Packet[17] -ne 0 -or $Packet[18] -ne 2 -or $Packet[19] -ne 50) {
+        throw 'Risposta LAN con indirizzo inatteso o incompleta.'
+    }
+    $port16 = $Packet[20] -eq 0x1E -and $Packet[21] -eq 0x61
+    $port32 = ($Length -ge 24 -and $Packet[20] -eq 0 -and $Packet[21] -eq 0 -and
+        $Packet[22] -eq 0x1E -and $Packet[23] -eq 0x61)
+    if (-not ($port16 -or $port32)) { throw 'Risposta LAN con porta inattesa o incompleta.' }
+    [Array]::Copy([byte[]](127, 0, 0, 1), 0, $Packet, 16, 4)
+}
+
+"""
+
 _TRANSPORT = """    $tcp = [Net.Sockets.TcpClient]::new($ipv4)
     $tcp.NoDelay = $true
     if ($LocalProbe) {
@@ -101,7 +164,8 @@ def render() -> str:
         return source[begin:source.index(end, begin)]
 
     # Keep one local owner and one source port for the entire fixed-map session.
-    body = _HEADER + section("$games = @(", "# Il limite parte")
+    body = _HEADER + section("$games = @(", "if (-not (Get-Command Get-NetUDPEndpoint") + "\n"
+    body += section("# Nessuna risoluzione", "# Verifica locale limitata") + _UDP_OWNER + _LAN_ENDPOINT
     body += section("# Riceve solo un broadcast", "$udp = $listener")
     body += "$udp = $listener = $reply = $tcp = $stream = $peer = $null\n"
     body += section("$sent = $received", "    Write-Host 'Connessione SSH") + _TRANSPORT
@@ -113,7 +177,10 @@ def render() -> str:
                         if ($hello -ceq 'BL2FULL!') { throw 'Server pieno. Riprova tra poco.' }
                         if ($hello -cne 'BL2LAN01') {
 """
-    body += section("                            throw 'Risposta iniziale", "                        } elseif (-not $lan")
+    reply_socket = "                            $reply = [Net.Sockets.UdpClient]::new($ipv4)"
+    body += section("                            throw 'Risposta iniziale", reply_socket)
+    body += "                            Set-LoopbackEndpoint $buffer $need\n"
+    body += section(reply_socket, "                        } elseif (-not $lan")
     body += """                        } elseif (-not $lan -and $null -ne $peer) {
                             if (Test-GamePort $peer.Port) {
                                 [void]$udp.Send($buffer, $need, $peer)

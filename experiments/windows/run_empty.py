@@ -289,7 +289,7 @@ def reuse_copy(local, files, control, log):
     archive = control.path / "previous"
     archive.mkdir()
     logs = [trial / "sdk_mods" / (key + ".jsonl") for key in (*check_empty.STREAMS, "map_start", "fixed_travel")]
-    for path in [*logs, trial / "sdk_mods/community_status.json", log]:
+    for path in [*logs, trial / "sdk_mods/community_status.json", trial / "sdk_mods/community_play.json", log]:
         if path.is_symlink() or path.resolve() != path:
             raise ValueError("Redirected diagnostic file")
         if path.exists():

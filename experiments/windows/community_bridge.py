@@ -16,6 +16,7 @@ CAPACITY = 4
 SEARCH = 0x8000
 MAX_DATAGRAM = 4096
 MAX_QUEUE = 8 * MAX_DATAGRAM
+BEACON_MODES = ("unicast", "broadcast", "fixed", "shared")
 
 
 def _socket(source, endpoint):
@@ -66,15 +67,86 @@ async def _from_game(loop, writer, game):
         await _send(writer, 0, reply)
 
 
-async def _session(reader, writer, local, target, beacon):
+class _Discovery:
+    """Keep UDP 14001 private and allocate it only for one outstanding search."""
+
+    def __init__(self, local, endpoint, mode):
+        if mode not in BEACON_MODES:
+            raise ValueError("Invalid discovery mode")
+        self.mode = mode
+        self.endpoint = endpoint
+        # Hub validates the complete tuple. Local fixtures always use dynamic ports.
+        self.address = (local, 14001 if local == VPS else 0)
+        self.lock = asyncio.Lock()
+        self.bound = None
+
+    def listener(self):
+        # Never bind wildcard or limited broadcast on the Windows host. Winsock
+        # delivery of broadcasts to an interface-specific bind needs a live test.
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            if self.mode == "shared":
+                # The local test game already owns a wildcard beacon socket.
+                # Still bind our receiver exclusively to the private interface.
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            elif hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            sock.bind(self.address)
+            sock.setblocking(False)
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+
+    async def _receive(self, loop, sock):
+        while True:
+            packet, sender = await loop.sock_recvfrom(sock, MAX_DATAGRAM + 1)
+            if sender == self.endpoint and 1 <= len(packet) <= MAX_DATAGRAM:
+                return packet
+
+    async def _exchange(self, loop, search, shared, query):
+        if self.mode == "fixed":
+            await asyncio.wait_for(loop.sock_sendto(shared, query, self.endpoint), 5)
+            return await asyncio.wait_for(self._receive(loop, shared), 12)
+
+        await asyncio.wait_for(loop.sock_sendall(search, query), 5)
+        # Keep the originating ephemeral port eligible for ordinary replies.
+        pending = [asyncio.create_task(loop.sock_recv(search, MAX_DATAGRAM + 1)),
+                   asyncio.create_task(self._receive(loop, shared))]
+        try:
+            async with asyncio.timeout(12):
+                done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                return pending[0].result() if pending[0] in done else pending[1].result()
+        finally:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    async def discover(self, search, query):
+        loop = asyncio.get_running_loop()
+        if self.mode == "unicast":
+            await asyncio.wait_for(loop.sock_sendall(search, query), 5)
+            return await asyncio.wait_for(loop.sock_recv(search, MAX_DATAGRAM + 1), 12)
+
+        # No documented correlation token. Never fan out a reply to other peers.
+        # Close the listener and discard queued packets before the next request.
+        async with self.lock:
+            with self.listener() as shared:
+                self.bound = shared.getsockname()
+                try:
+                    return await self._exchange(loop, search, shared, query)
+                finally:
+                    self.bound = None
+
+
+async def _session(reader, writer, local, target, discovery):
     loop = asyncio.get_running_loop()
-    with closing(_socket(local, target)) as game, closing(_socket(local, beacon)) as search:
+    with closing(_socket(local, target)) as game, closing(_socket(local, discovery.endpoint)) as search:
         writer.write(b"BL2LAN01")
         await asyncio.wait_for(writer.drain(), 5)
         # One real search and reply before the game channel can carry traffic.
         query = await _frame(reader, SEARCH, 180)
-        await asyncio.wait_for(loop.sock_sendall(search, query), 5)
-        reply = await asyncio.wait_for(loop.sock_recv(search, MAX_DATAGRAM + 1), 12)
+        reply = await discovery.discover(search, query)
         await _send(writer, SEARCH, reply)
         tasks = [asyncio.create_task(_to_game(loop, reader, game)),
                  asyncio.create_task(_from_game(loop, writer, game))]
@@ -91,12 +163,14 @@ async def _session(reader, writer, local, target, beacon):
 class Hub:
     """One loop owns admission. Each client owns two independent source ports."""
 
-    def __init__(self, local=VPS, game=(GUEST, 7777), beacon=(GUEST, 14001)):
+    def __init__(self, local=VPS, game=(GUEST, 7777), beacon=(GUEST, 14001), *,
+                 beacon_mode="unicast"):
         if (local, game, beacon) != (VPS, (GUEST, 7777), (GUEST, 14001)):
             if not (local == game[0] == beacon[0] == "127.0.0.1" and game != beacon
                     and all(type(p) is int and 1 <= p <= 65535 for p in (game[1], beacon[1]))):
                 raise ValueError("Only the VM or local integration fixtures are supported")
         self.local, self.game, self.beacon = local, game, beacon
+        self.discovery = _Discovery(local, beacon, beacon_mode)
         self._active = set()
         self.closed = False
 
@@ -113,7 +187,7 @@ class Hub:
                 return
             self._active.add(owner)
             writer.transport.set_write_buffer_limits(high=MAX_QUEUE, low=MAX_DATAGRAM)
-            await _session(reader, writer, self.local, self.game, self.beacon)
+            await _session(reader, writer, self.local, self.game, self.discovery)
         except (ValueError, OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             # A malformed or disconnected peer cannot stop other sessions.
             pass
@@ -147,9 +221,12 @@ def server_context(bind, cert, key, publish):
     return context
 
 
-async def check_link():
+async def check_link(beacon_mode="unicast"):
     """Reserve ports on the private adapter. Do not send probes to the game."""
-    hub = Hub()
+    hub = Hub(beacon_mode=beacon_mode)
+    if beacon_mode != "unicast":
+        with hub.discovery.listener():
+            print("Porta di ricerca disponibile sulla scheda privata.")
     server = await asyncio.start_server(hub.accept, "127.0.0.1", PORT, limit=MAX_QUEUE)
     writers = []
     try:
@@ -171,8 +248,8 @@ async def check_link():
         await asyncio.gather(*(w.wait_closed() for w in writers), return_exceptions=True)
 
 
-async def run(bind, context):
-    hub = Hub()
+async def run(bind, context, beacon_mode="unicast"):
+    hub = Hub(beacon_mode=beacon_mode)
     # Do not advertise a service on a host without the private game link.
     with closing(_socket(hub.local, hub.beacon)):
         pass
@@ -180,6 +257,7 @@ async def run(bind, context):
     server = await asyncio.start_server(hub.accept, bind, PORT, family=socket.AF_INET,
                                         limit=MAX_QUEUE, backlog=8, **options)
     print("Trasporto TLS pronto." if context else "Prova locale pronta.", flush=True)
+    print(f"Modalità ricerca LAN {beacon_mode}", flush=True)
     try:
         last = None
         while True:
@@ -199,13 +277,19 @@ def main():
     parser.add_argument("--cert", type=Path)
     parser.add_argument("--key", type=Path)
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--beacon-mode", choices=BEACON_MODES, default="broadcast",
+                        help="broadcast also listens on private UDP 14001, fixed also sends from 14001, "
+                             "shared allows the game on the same host during a local probe")
     parser.add_argument("--check-link", action="store_true", help="Local socket setup only, no game datagrams")
     args = parser.parse_args()
     try:
         context = server_context(args.bind, args.cert, args.key, args.publish)
         if args.check_link and args.publish:
             parser.error("--check-link is local only")
-        asyncio.run(check_link() if args.check_link else run(args.bind, context))
+        if args.publish and args.beacon_mode == "shared":
+            parser.error("shared is local only")
+        asyncio.run(check_link(args.beacon_mode) if args.check_link
+                    else run(args.bind, context, args.beacon_mode))
     except (ValueError, OSError, asyncio.IncompleteReadError):
         parser.exit(2, "Verificare il collegamento privato alla VM, la porta e la configurazione TLS.\n")
     except KeyboardInterrupt:

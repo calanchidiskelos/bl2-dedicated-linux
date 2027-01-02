@@ -39,6 +39,116 @@ class StatusTests(unittest.TestCase):
             self.probe.poll(self.obj)
         return status.read_status(self.path, pid=os.getpid(), now=now)
 
+    def setup_guest(self):
+        self.play_path = self.path.with_name("community_play.json")
+        self.registered = {}
+        self.hooks.has_hook.side_effect = lambda *key: len(key) == 1 or key in self.registered
+        def bind(*args):
+            self.assertEqual(args[1], self.hooks.Type.POST)
+            self.registered[args[:3]] = args[3]
+        self.hooks.add_hook.side_effect = bind
+        self.hooks.remove_hook = Mock(side_effect=lambda *key: self.registered.pop(key))
+        self.game.NumPlayers = 1
+        self.settings.NumOpenPublicConnections = 3
+        self.pri = Record(Name="PRIVATE_NAME", bSaveGameLoaded=True)
+        self.pc = self.pri.Owner = Record(Class=Record(Name="WillowPlayerController"),
+                                          WorldInfo=self.world, PlayerReplicationInfo=self.pri, bDeleteMe=False)
+        self.pawn = self.pc.Pawn = Record(Class=Record(Name="WillowPlayerPawn"), bDeleteMe=False,
+                                          WorldInfo=self.world, Controller=self.pc, Weapon=object(),
+                                          Location=Record(X=1234567.0, Y=0, Z=0), LightProjMgr=object())
+        self.world.GRI.PRIArray = [self.pri]
+
+    def fire(self, method, owner, result=None):
+        events = [cb for (route, _, _), cb in self.registered.items() if route.endswith(":" + method)]
+        self.assertEqual(len(events), 1)
+        self.assertIsNone(events[0](owner, object(), result, object()))
+
+    def test_guest_distances_and_independent_shot_counts_are_anonymous(self):
+        self.setup_guest()
+        self.sample()
+        self.assertEqual(len(self.registered), 6)
+        self.pawn.Location.X += 3
+        self.pawn.Location.Y += 4
+        self.fire("WeaponFired", self.pawn)
+        self.fire("WeaponFired", object())
+        self.fire("FireAmmunition", self.pawn.Weapon)
+        self.fire("FireAmmunition", object())
+        projectile = Record(Location=Record(X=self.pawn.Location.X, Y=4, Z=40))
+        self.fire("ProjectileDefinitionFire", self.pawn.Weapon, projectile)
+        self.fire("ProjectileDefinitionFire", self.pawn.Weapon)
+        self.fire("ProcessInstantHitBullet", self.pawn.Weapon)
+        self.fire("AddProj", self.pawn.LightProjMgr, 0)
+        self.fire("AddProj", self.pawn.LightProjMgr, -1)
+        self.fire("AddProj", object(), 1)
+        self.assertEqual(json.loads(self.play_path.read_text())["samples"], 1)
+        self.sample(103)
+        self.pawn.Location.X -= 3
+        self.pawn.Location.Y -= 4
+        self.sample(106)
+        text = self.play_path.read_text()
+        self.assertNotIn("PRIVATE_NAME", text)
+        self.assertNotIn("1234567", text)
+        row = json.loads(text)
+        self.assertTrue(row["active"])
+        self.assertEqual(row["distance"], 10)
+        self.assertEqual(row["from_start"], 0)
+        self.assertEqual(row["max_from_start"], 5)
+        self.assertEqual(row["max_spawn_from_pawn"], 40)
+        self.assertEqual(row["counts"], dict(WeaponFired=1, FireAmmunition=1, SharedFireAmmunition=0,
+                                             ProjectileDefinitionFire=2, AddProj=2, ProcessInstantHitBullet=1))
+        self.assertEqual((row["hooks"], row["errors"], row["projectiles_returned"], row["light_slots"]),
+                         (6, 0, 1, 1))
+        self.assertEqual(projectile.Location.Z, 40)
+        self.assertEqual(self.pawn.Location.X, 1234567)
+
+    def test_second_guest_or_exit_finishes_once_then_starts_fresh(self):
+        self.setup_guest()
+        self.sample()
+        self.fire("WeaponFired", self.pawn)
+        self.game.NumPlayers = 2
+        self.fire("WeaponFired", self.pawn)
+        self.world.GRI.PRIArray.append(object())
+        self.settings.NumOpenPublicConnections = 2
+        self.sample(103)
+        self.assertEqual(self.registered, {})
+        self.assertIsNone(self.probe.play.pawn)
+        final = json.loads(self.play_path.read_text())
+        self.assertFalse(final["active"])
+        self.assertEqual(final["counts"]["WeaponFired"], 1)
+        self.game.NumPlayers = 0
+        self.world.GRI.PRIArray.clear()
+        self.sample(106)
+        self.assertEqual(json.loads(self.play_path.read_text()), final)
+        self.setup_guest()
+        self.sample(109)
+        self.assertEqual(json.loads(self.play_path.read_text())["counts"]["WeaponFired"], 0)
+        self.game.NumPlayers = 0
+        self.world.GRI.PRIArray.clear()
+        self.sample(112)
+        self.assertFalse(json.loads(self.play_path.read_text())["active"])
+        self.assertEqual(self.registered, {})
+
+    def test_no_play_log_during_loading_or_in_a_local_or_non_lan_game(self):
+        self.setup_guest()
+        self.pri.bSaveGameLoaded = False
+        self.sample()
+        self.pri.bSaveGameLoaded = True
+        self.engine.GamePlayers = [object()]
+        self.sample(103)
+        self.engine.GamePlayers = []
+        self.settings.bIsLanMatch = False
+        self.sample(106)
+        self.assertFalse(self.play_path.exists())
+        self.assertEqual(self.registered, {})
+
+    def test_play_error_does_not_break_status_or_leave_a_guest_reference(self):
+        self.setup_guest()
+        self.assertTrue(self.sample()["ready"])
+        self.pawn.Location.X = float("nan")
+        self.assertTrue(self.sample(103)["ready"])
+        self.assertEqual(self.registered, {})
+        self.assertFalse(json.loads(self.play_path.read_text())["active"])
+
     def test_fill_leave_and_refill_without_recording_users_or_writing_slots(self):
         for i, count in enumerate([0, 1, 2, 3, 4, 3, 4, 2, 1, 0]):
             self.game.NumPlayers = count

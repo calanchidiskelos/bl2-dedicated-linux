@@ -1,4 +1,4 @@
-"""Synthetic export and PowerShell parsing tests. No game, credentials or network."""
+"""Synthetic export, PowerShell and loopback UDP ownership checks without the game."""
 
 import os
 from pathlib import Path
@@ -41,13 +41,19 @@ class ClientExportTests(unittest.TestCase):
 
     def test_udp_guard_ownership_broadcast_and_frame_size_preserved(self):
         source = client._TEMPLATE.read_text(encoding="utf-8")
-        for start, end in (("$games = @(", "# Il limite parte"),
+        for start, end in (("$games = @(", "if (-not (Get-Command Get-NetUDPEndpoint"),
+                           ("# Nessuna risoluzione", "# Verifica locale limitata"),
                            ("# Riceve solo un broadcast", "$udp = $listener"),
                            ("        $frame = [byte[]]", "        $write = $toSSH")):
             first = source.index(start)
             self.assertIn(source[first:source.index(end, first)], self.script)
-        for required in ("-OwningProcess $game.Id", "$game.HasExited", "if ($games.Count -ne 1)",
+        self.assertNotIn("Get-NetUDPEndpoint", self.script)
+        self.assertEqual(self.script.count(client._UDP_OWNER), 1)
+        self.assertNotIn("Write-Host", client._UDP_OWNER)
+        for required in ("[Bl2Community.UdpOwner]::Owns($game.Id, $Number)", "GetExtendedUdpTable",
+                         "if ($Number -ne 14001", "$game.HasExited", "if ($games.Count -ne 1)",
                          "$source.Address.Equals($loop)", "$peer.Equals($source)",
+                         "(Test-GamePort $sender.Port)",
                          "(Test-GamePort $source.Port)", "(Test-GamePort $peer.Port)",
                          "if (-not (Test-GamePort $searchPort))", "$loop, 7777", "::Any, 14001",
                          "if ($need -lt 1 -or $need -gt 4096)", "$listener.Close()", "$udp.Close()"):
@@ -70,6 +76,105 @@ class ClientExportTests(unittest.TestCase):
         self.assertLess(self.script.index("BL2LAN01"), self.script.index("$listener.Bind"))
         self.assertIn("$stream.Dispose()", self.script)
         self.assertIn("$tcp.Close()", self.script)
+
+    def test_only_the_lan_response_routes_to_the_local_bridge(self):
+        self.assertEqual(self.script.count(client._LAN_ENDPOINT), 1)
+        call = "Set-LoopbackEndpoint $buffer $need"
+        self.assertEqual(self.script.count(call), 1)
+        at = self.script.index(call)
+        self.assertLess(self.script.index("if (-not (Test-GamePort $searchPort))"), at)
+        self.assertLess(at, self.script.index("$reply.Send($buffer, $need,"))
+        self.assertLess(at, self.script.index("} elseif (-not $lan -and $null -ne $peer)"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell required")
+    def test_lan_endpoint_is_fixed_big_endian_and_rejected_without_mutation(self):
+        check = r"""
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. ([scriptblock]::Create([Console]::In.ReadToEnd()))
+$prefix = [byte[]](0..15)
+$vm = [byte[]](192,0,2,50)
+$short = [byte[]](30,97)
+$long = [byte[]](0,0,30,97)
+$suffix = [byte[]]($vm + $short + (252..255))
+foreach ($port in @($short, $long)) {
+    foreach ($extra in @($false, $true)) {
+        $packet = [byte[]]($prefix + $vm + $port)
+        $expected = [byte[]]($prefix + (127,0,0,1) + $port)
+        if ($extra) {
+            $packet = [byte[]]($packet + $suffix)
+            $expected = [byte[]]($expected + $suffix)
+        }
+        Set-LoopbackEndpoint $packet $packet.Length
+        if ([BitConverter]::ToString($packet) -cne [BitConverter]::ToString($expected)) {
+            throw 'Unexpected bytes in translated response'
+        }
+    }
+}
+function Assert-Rejected([byte[]] $Packet, [int] $Size) {
+    $before = [BitConverter]::ToString($Packet)
+    try { Set-LoopbackEndpoint $Packet $Size } catch {
+        if ($_.Exception.Message -notlike 'Risposta LAN*') { throw }
+        if ([BitConverter]::ToString($Packet) -cne $before) { throw 'Rejected reply mutated' }
+        return
+    }
+    throw 'Unexpected LAN endpoint accepted'
+}
+Assert-Rejected ($prefix + (192,0,2,49) + $long + $suffix) 34
+Assert-Rejected ($prefix + (50,2,0,192) + $short) 22
+Assert-Rejected ($prefix + 0 + $vm + $long) 25
+Assert-Rejected ($prefix + $vm + (30,98)) 22
+Assert-Rejected ($prefix + $vm + (0,0,30,98)) 24
+Assert-Rejected ($prefix + $vm + (97,30)) 22
+Assert-Rejected ($prefix + $vm + (97,30,0,0)) 24
+Assert-Rejected ($prefix + $vm + $short) 21
+Assert-Rejected ($prefix + $vm + $long) 23
+Assert-Rejected ($prefix + $vm + $long) 25
+exit 0
+"""
+        self._powershell(check, client._LAN_ENDPOINT)
+
+    def _powershell(self, check, source):
+        shell = Path(os.environ["SystemRoot"], "System32/WindowsPowerShell/v1.0/powershell.exe")
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", check],
+                                input=source.encode("ascii"), capture_output=True, timeout=30,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode, 0, (result.stderr + result.stdout).decode(errors="replace"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell required")
+    def test_native_udp_owner_matches_only_live_process_and_port(self):
+        # Bind an ephemeral loopback port without sending packets. Load the
+        # actual exported function twice, as in a reused PowerShell console.
+        check = r"""
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$probe = [scriptblock]::Create([Console]::In.ReadToEnd())
+. $probe
+. $probe
+$game = Get-Process -Id $PID
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$socket = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, 0))
+try {
+    $number = $socket.Client.LocalEndPoint.Port
+    if (-not (Test-GamePort $number)) { throw 'Owner not recognized' }
+    if ([Bl2Community.UdpOwner]::Owns(-1, $number)) { throw 'Invalid owner accepted' }
+    foreach ($invalid in @(-1, 0, 65536)) {
+        if (Test-GamePort $invalid) { throw 'Invalid port accepted' }
+    }
+    $game = [pscustomobject]@{Id=$PID; HasExited=$true}
+    if (Test-GamePort $number) { throw 'Exited game accepted from cache' }
+    $game = [pscustomobject]@{Id=-1; HasExited=$false}
+    $cache[14001] = $clock.Elapsed.TotalSeconds + 60
+    if (Test-GamePort 14001) { throw 'Cached discovery ownership accepted' }
+} finally {
+    $socket.Close()
+}
+$game = Get-Process -Id $PID
+$cache[$number] = 0
+if (Test-GamePort $number) { throw 'Closed port accepted after cache expiry' }
+exit 0
+"""
+        self._powershell(check, client._UDP_OWNER)
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell required")
     def test_windows_powershell_parser_and_parameter_sets(self):
@@ -97,8 +202,4 @@ foreach ($bad in @(@{LocalProbe=$true; Server='bl2.example.org'}, @{LocalProbe=$
 }
 exit 0
 """
-        shell = Path(os.environ["SystemRoot"], "System32/WindowsPowerShell/v1.0/powershell.exe")
-        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", check],
-                                input=self.script.encode("ascii"), capture_output=True, timeout=30,
-                                creationflags=subprocess.CREATE_NO_WINDOW)
-        self.assertEqual(result.returncode, 0, (result.stderr + result.stdout).decode(errors="replace"))
+        self._powershell(check, self.script)

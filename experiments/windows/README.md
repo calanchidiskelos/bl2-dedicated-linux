@@ -1,6 +1,6 @@
 # Borderlands 2 su Windows · Caustic Caverns e The Dust
 
-**Caustic Caverns** · Il dedicato senza giocatori locali ha annunciato quattro posti liberi in LAN isolata. La prova online si è fermata prima della pubblicazione su SHiFT. Il test non conferma quattro ingressi contemporanei. [Risultati delle chiamate native di login](SPARK.md#verifica-del-login-dedicato-a-caustic-caverns).
+**Caustic Caverns** · Un ospite al livello 50 è entrato tramite il ponte LAN dopo l’avvio del dedicato vuoto, senza personaggio dell’host. Il rientro nello stesso processo dopo l’uscita dell’ultimo ospite ha invece prodotto un personaggio di livello 1. Leggere la [procedura di selezione e riavvio a vuoto](COMMUNITY.md#primo-ingresso-e-rientro). La prova online si è fermata prima della pubblicazione su SHiFT. [Risultati delle chiamate native di login](SPARK.md#verifica-del-login-dedicato-a-caustic-caverns).
 
 **Server della comunità** · Il [ponte per la modalità LAN](COMMUNITY.md) collega il dedicato a un programma PowerShell sul PC di ogni ospite. Il prototipo gestisce quattro canali e misura i posti liberi direttamente nel gioco. L’accesso da Internet resta da collaudare.
 

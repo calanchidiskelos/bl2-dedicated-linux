@@ -98,8 +98,12 @@ class CommunityBridgeTests(unittest.IsolatedAsyncioTestCase):
                 client.sendto(b"find", find)
                 packet, addr = await self.search.packets.get()
                 self.assertEqual(packet, b"find")
-                self.search.endpoint.sendto(b"session", addr)
-                self.assertEqual((await inbox.packets.get())[0], b"session")
+                # Another occurrence in the body must not trigger a scan or an edit.
+                endpoint = socket.inet_aton("192.0.2.50") + (7777).to_bytes(4, "big")
+                beacon = bytes(range(16)) + endpoint + b"session-" + endpoint
+                self.search.endpoint.sendto(beacon, addr)
+                expected = beacon[:16] + socket.inet_aton(_LOCAL) + beacon[20:]
+                self.assertEqual((await inbox.packets.get())[0], expected)
                 for payload in (b"sample", bytes(range(256)) * 16):
                     client.sendto(payload, play)
                     packet, addr = await self.game.packets.get()
@@ -166,6 +170,90 @@ class CommunityBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.game.endpoint.sendto(b"reply-" + payload, addr)
         await self._expect(reader, b"reply-" + payload)
         return addr
+
+    async def _mode(self, mode):
+        self.server.close()
+        await self.hub.close()
+        await self.server.wait_closed()
+        self.hub = bridge.Hub(_LOCAL, self.game.addr, self.search.addr, beacon_mode=mode)
+        self.server = await asyncio.start_server(self.hub.accept, _LOCAL, 0)
+        self.addr = self.server.sockets[0].getsockname()
+
+    def test_discovery_only_allows_the_private_vm_or_loopback(self):
+        for mode in ("broadcast", "fixed", "shared"):
+            # Inspect the production configuration without creating a VM socket.
+            discovery = bridge.Hub(beacon_mode=mode).discovery
+            self.assertEqual(discovery.address, ("192.0.2.49", 14001))
+            self.assertEqual(discovery.endpoint, ("192.0.2.50", 14001))
+            for local in ("0.0.0.0", "255.255.255.255", "192.0.2.51"):
+                with self.assertRaises(ValueError):
+                    bridge.Hub(local, beacon_mode=mode)
+            with self.assertRaises(ValueError):
+                bridge.Hub(beacon=("192.0.2.50", 14002), beacon_mode=mode)
+        with self.assertRaises(ValueError):
+            bridge.Hub(beacon_mode="unknown")
+
+    async def test_broadcast_listener_filters_sender_and_keeps_unicast(self):
+        async with asyncio.timeout(5):
+            await self._mode("broadcast")
+            peer = await self._connect()
+            self.assertIsNone(self.hub.discovery.bound)
+            peer[1].write(_wire(b"find-one", search=True))
+            await peer[1].drain()
+            source = await self._receive(self.search, b"find-one")
+            listener = self.hub.discovery.bound
+            self.assertEqual(listener[0], _LOCAL)
+            self.assertNotEqual(source, listener)
+            # Model the second receive path on loopback. No actual LAN broadcast.
+            self.game.endpoint.sendto(b"wrong-port", listener)
+            self.search.endpoint.sendto(b"valid-reply", listener)
+            await self._expect(peer[0], b"valid-reply", search=True)
+            self.assertIsNone(self.hub.discovery.bound)
+            other = await self._discover(b"direct-unicast")
+            self.assertIsNone(self.hub.discovery.bound)
+            self.assertNotEqual(await self._roundtrip(peer, b"one"),
+                                await self._roundtrip(other, b"two"))
+
+    async def test_fixed_source_serializes_searches_and_preserves_play(self):
+        async with asyncio.timeout(5):
+            await self._mode("fixed")
+            first, second = await self._connect(), await self._connect()
+            first[1].write(_wire(b"query-A", search=True))
+            await first[1].drain()
+            a = await self._receive(self.search, b"query-A")
+            self.assertEqual(a, self.hub.discovery.bound)
+            second[1].write(_wire(b"query-B", search=True))
+            await second[1].drain()
+            await asyncio.sleep(0.03)
+            self.assertTrue(self.search.packets.empty())
+            self.assertEqual(a, self.hub.discovery.bound)
+            self.game.endpoint.sendto(b"wrong-port", a)
+            self.search.endpoint.sendto(b"reply-A", a)
+            await self._expect(first[0], b"reply-A", search=True)
+            b = await self._receive(self.search, b"query-B")
+            self.assertEqual(b, self.hub.discovery.bound)
+            game_a = await self._roundtrip(first, b"while-searching")
+            self.search.endpoint.sendto(b"reply-B", b)
+            await self._expect(second[0], b"reply-B", search=True)
+            self.assertIsNone(self.hub.discovery.bound)
+            self.assertNotEqual(game_a, await self._roundtrip(second, b"independent"))
+
+    async def test_close_cancels_active_and_queued_discovery(self):
+        async with asyncio.timeout(5):
+            for mode in ("broadcast", "fixed", "shared"):
+                await self._mode(mode)
+                peers = [await self._connect() for _ in range(2)]
+                for _, writer in peers:
+                    writer.write(_wire(b"search", search=True))
+                    await writer.drain()
+                await self._receive(self.search, b"search")
+                self.assertIsNotNone(self.hub.discovery.bound)
+                await self.hub.close()
+                self.assertIsNone(self.hub.discovery.bound)
+                self.assertFalse(self.hub.discovery.lock.locked())
+                for reader, _ in peers:
+                    self.assertEqual(await reader.read(1), b"")
+                self.assertTrue(self.search.packets.empty())
 
     async def test_four_guests_fifth_refused_then_one_replacement(self):
         async with asyncio.timeout(5):
