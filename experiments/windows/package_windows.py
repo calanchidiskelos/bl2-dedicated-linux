@@ -14,7 +14,7 @@ if __name__ == "__main__":
 from experiments.windows import community_client, export_server
 
 WINDOWS = """
-COMMUNITY.md NOTE-TECNICHE.md README.md SPARK.md check_dlc.py check_empty.py check_guest.py
+COMMUNITY.md NOTE-TECNICHE.md README.md RISORSE.md SPARK.md check_dlc.py check_empty.py check_guest.py
 community_bridge.py community_client.py community_status.py compose.py export_server.py
 fixed_travel.py lab_windows.py lobby_client.py lobby_compare.py lobby_probe.py
 package_windows.py portable_tests.py private_invite.py private_profile.py private_session.py
@@ -62,6 +62,8 @@ def build(destination):
         raise ValueError("Refusing to distribute a different save")
     server = export_server.verified_sources()
     server[REFERENCE] = reference
+    # Preserve the PDF bytes, including annotations and embedded provenance.
+    server["experiments/windows/Borderlands2_Link_Server.pdf"] = read_file(HERE / "Borderlands2_Link_Server.pdf")
     for name in ["README.md", *("experiments/windows/" + f for f in WINDOWS + ["LEGGIMI-CLIENT.txt"])]:
         server[name] = read_file(ROOT / name).replace(b"\r\n", b"\n")
     with TemporaryDirectory(dir=destination.parent) as tmp:

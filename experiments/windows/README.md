@@ -7,6 +7,8 @@ Questa guida prepara un **server dedicato Windows senza personaggio dell’host*
 | Caustic Caverns con quattro posti LAN | Verificati l’avvio a vuoto e l’ingresso di un ospite di livello 50 tramite il ponte locale. Quattro ingressi simultanei restano da provare. |
 | Partita pubblica online, accessibile dal gioco senza LAN | Obiettivo del progetto. Sul dedicato `StartProcess` ha restituito `false` e Spark non ha completato TMS. La partita non compare nel matchmaking SHiFT. [Diagnosi online](SPARK.md). |
 
+Per approfondire rete, mappe e sincronizzazione, consulta i [27 collegamenti per il progetto](RISORSE.md) o apri il [PDF originale](Borderlands2_Link_Server.pdf).
+
 ## Caustic Caverns a mappa fissa
 
 L’unica mappa giocabile è **Caustic Caverns** (`Caverns_P`). `MenuMap` e `Loader` servono all’inizializzazione. Il profilo `caverns4` carica sette strati della mappa e conserva il diario di riferimento. Prima di annunciare la partita, [FixedTravel](fixed_travel.py) registra sei controlli sulle richieste di viaggio e cambio di mappa. Se la registrazione fallisce, l’annuncio si ferma.

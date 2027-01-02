@@ -28,6 +28,10 @@ Per ridurre il carico durante i test, sul **PC del giocatore** impostare i detta
 
 ## Sviluppo e verifiche
 
+[27 risorse per il server](experiments/windows/RISORSE.md) · [Apri il PDF](experiments/windows/Borderlands2_Link_Server.pdf)
+
+La raccolta include riferimenti su rete, mappe, mod, Unreal Engine 3, sincronizzazione e strumenti di sviluppo. Entrambi i formati sono inclusi nello ZIP del server.
+
 - [Compatibilità DLC, caricamento del personaggio e spari](experiments/windows/NOTE-TECNICHE.md)
 - [Stato delle prove online con Spark e SHiFT](experiments/windows/SPARK.md)
 - [Catalogo delle mod e guida all’SDK Willow2](https://bl-sdk.github.io/willow2-mod-db/) per consultare le FAQ e gli strumenti di sviluppo. Per partecipare ai test non occorre installare mod.
