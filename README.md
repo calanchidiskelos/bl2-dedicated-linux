@@ -1,8 +1,8 @@
 # BL2 Dedicated Linux
 
-Laboratorio per ospitare un giocatore di Borderlands 2 su un server dedicato senza GPU fisica e senza personaggio host. La versione Windows del gioco gira su Ubuntu con Steam e Proton, in una rete di prova privata.
+Questa raccolta documenta le prove del dedicato per Borderlands 2 con un ospite, senza GPU fisica e senza personaggio host. Il laboratorio Ubuntu con Steam e Proton è stato chiuso. Lo sviluppo prosegue su Windows. Per riprendere il lavoro, consulta la [guida Windows](experiments/diagnosi50/WINDOWS.md) e parti dalla [prova su una sola mappa](experiments/diagnosi50/WINDOWS.md#prima-prova-su-una-sola-mappa).
 
-**Stato del progetto** · Il caricamento del personaggio e il recupero dal menu funzionano con un ospite. Il ritorno automatico a The Dust si interrompe durante il trasferimento degli oggetti. Il profilo ordinario mantiene bloccati i viaggi al terminale. Le prove con più ospiti e l’accesso pubblico restano da verificare.
+**Risultati su Ubuntu** · Il caricamento del personaggio e il recupero dal menu funzionano con un ospite. Il ritorno automatico a The Dust si interrompe durante il trasferimento degli oggetti. Il profilo ordinario mantiene bloccati i viaggi al terminale. Le prove con più ospiti e l’accesso pubblico restano da verificare.
 
 [Passaggio a Windows](experiments/diagnosi50/WINDOWS.md) · [Ultima diagnosi](experiments/diagnosi50/README.md) · [Laboratorio Linux](docs/LABORATORIO.md) · [Rapporti delle prove](docs/rapporti/README.md)
 
@@ -21,7 +21,7 @@ Negli ultimi tre ritorni automatici manca la sequenza di datagrammi dal client c
 
 | Obiettivo | Percorso |
 | --- | --- |
-| Preparare la VPS Windows | [Risorse, dipendenze e passaggi da adattare](experiments/diagnosi50/WINDOWS.md). Il programma di avvio nativo per Windows è ancora da realizzare. |
+| Preparare la VPS Windows | [Risorse, dipendenze e passaggi da adattare](experiments/diagnosi50/WINDOWS.md). Il programma di avvio in questo repository dipende da Linux. |
 | Verificare la configurazione Linux | [Ambiente, limiti e collegamento LAN](docs/LABORATORIO.md) |
 | Ripetere la prova a livello 50 | [Esportazione separata del dedicato e del client](experiments/diagnosi50/README.md#riprodurre-la-verifica-locale) |
 | Provare la campagna completa con il PC a livello 51 | [Stazioni, viaggi e recupero](docs/VIAGGI.md) |
