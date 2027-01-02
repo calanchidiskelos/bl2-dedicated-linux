@@ -5,7 +5,6 @@ from unittest.mock import Mock, patch
 import tempfile
 import unittest
 from campaign import campaign, completed_seed, fields, visited_stations, world_seed as project_world
-from steam_session import seed_copy
 import world_seed
 from init_watch import iw_route, iw_get, iw_scalar, iw_names, iw_character, InitWatch
 
@@ -348,35 +347,6 @@ class ReferenceTests(unittest.TestCase):
                 probe.poll(world,engine)
             probe.apply.assert_called_once_with(gri,gri.MissionTracker)
             probe.snapshot.assert_called_once_with(gri,gri.MissionTracker)
-
-    def test_seed_only_in_empty_prefix_once(self):
-        with tempfile.TemporaryDirectory() as work:
-            folder=Path(work)/'prefix'
-            seed=Path(work)/'seed'
-            src=seed/('1'*17)/'Save0001.sav'
-            src.parent.mkdir(parents=True)
-            src.write_bytes(b'\x01'*100)
-            self.assertIsNone(seed_copy(folder,seed))
-            docs=folder/'pfx/drive_c/users/steamuser/Documents'
-            docs.mkdir(parents=True)
-            path=seed_copy(folder,seed)
-            self.assertTrue(path.is_relative_to(docs))
-            self.assertEqual(path.read_bytes(),src.read_bytes())
-            with self.assertRaises(FileExistsError):seed_copy(folder,seed)
-            path.write_bytes(b'changed')
-            self.assertEqual(src.read_bytes(),b'\x01'*100)
-
-    def test_symlink_never_used_for_seed(self):
-        with tempfile.TemporaryDirectory() as work:
-            folder=Path(work)/'prefix'
-            seed=Path(work)/'seed'
-            src=seed/('1'*17)/'Save0001.sav'
-            src.parent.mkdir(parents=True)
-            src.write_bytes(b'\x01'*100)
-            docs=folder/'pfx/drive_c/users/steamuser/Documents'
-            docs.parent.mkdir(parents=True)
-            docs.symlink_to(work,target_is_directory=True)
-            with self.assertRaises(ValueError):seed_copy(folder,seed)
 
     def test_truncated_and_invalid_fields(self):
         for x in (b'\x88',b'\x0a\x02\x42',b'\0',b'\xff'*11,b'\x08'+b'\x80'*10):

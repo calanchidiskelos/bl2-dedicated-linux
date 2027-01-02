@@ -1,5 +1,5 @@
 import unittest
-from private_audio import audio_settings,audio_stats
+from private_audio import audio_settings
 
 
 class PrivateAudioTests(unittest.TestCase):
@@ -9,12 +9,11 @@ class PrivateAudioTests(unittest.TestCase):
         self.assertIn(b'bMuteAudioWhenNotInFocus=FALSE',audio_settings(data))
         with self.assertRaises(ValueError):audio_settings(data+data)
 
-    def test_no_real_devices(self):
-        def node(kind,name):
-            return dict(type='PipeWire:Interface:Node',info=dict(state='running',
-                props={'media.class':kind,'node.name':name}))
-        sink=node('Audio/Sink','auto_null')
-        self.assertEqual(audio_stats([sink,node('Stream/Output/Audio','test')]),
-                         dict(sink=True,streams=1,playing=1))
-        for unexpected in (node('Audio/Source','mic'),node('Audio/Sink','real'),sink):
-            with self.assertRaises(RuntimeError):audio_stats([sink,unexpected])
+    def test_windows_ini_keeps_crlf_and_unrelated_entries(self):
+        source = (b"[Core.System]\r\n+Suppress=Sound\r\n+Suppress=DevSubtitle\r\n"
+                  b"+Suppress=Other\r\n[Engine.AudioDevice]\r\nbMuteAudioWhenNotInFocus=TRUE\r\n")
+        expected = (b"[Core.System]\r\n-Suppress=DevAudio\r\n-Suppress=Sound\r\n-Suppress=DevSubtitle\r\n"
+                    b"+Suppress=Other\r\n[Engine.AudioDevice]\r\nbMuteAudioWhenNotInFocus=FALSE\r\n")
+        self.assertEqual(audio_settings(source), expected)
+        with self.assertRaises(ValueError):
+            audio_settings(expected)

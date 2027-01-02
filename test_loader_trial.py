@@ -5,7 +5,6 @@ from types import SimpleNamespace as Obj
 import unittest
 from unittest.mock import Mock,patch
 
-import lab
 from init_watch import iw_interlude
 from loader_trial import LoaderTrial,lt_empty,lt_stations,lt_garage_moved,lt_activation
 from world_seed import WorldSeed
@@ -224,12 +223,6 @@ class LoaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             LoaderTrial(self.probe.path,self.seed,None,route=True)
 
-    def test_route_cli_denies_guests_and_conflicting_probes(self):
-        for mode in ('--guest','--campaign-guest','--listen-guest','--first-layer','--defer-scenes'):
-            with self.subTest(mode=mode),patch('sys.argv',['lab.py','.','steam-travel',
-                    '--completed-world','--route-check',mode]):
-                with self.assertRaisesRegex(SystemExit,'Route check'):lab.main()
-
     def refresh_setup(self):
         self.seed.seed.update(complete=True,missions=[{}]*287)
         self.probe=LoaderTrial(self.probe.path,self.seed,['s'+str(i) for i in range(73)],refresh_dynamic=True)
@@ -272,25 +265,6 @@ class LoaderTests(unittest.TestCase):
         self.poll()
         self.assertTrue(self.probe.failed)
         self.assertTrue(layer.bShouldBeVisible)
-
-    def test_refresh_cli_requires_empty_baseline(self):
-        for mode in ('--guest','--campaign-guest','--listen-guest','--first-layer','--defer-scenes','--route-check'):
-            with self.subTest(mode=mode),patch('sys.argv',['lab.py','.','steam-travel',
-                    '--completed-world','--refresh-dynamic',mode]):
-                with self.assertRaisesRegex(SystemExit,'Dynamic refresh'):lab.main()
-
-    def test_listing_excludes_all_guest_and_route_modes(self):
-        for mode in ('--guest','--campaign-guest','--listen-guest','--first-layer','--defer-scenes','--route-check'):
-            with self.subTest(mode=mode),patch('sys.argv',['lab.py','.','steam-travel',
-                    '--completed-world','--listing-only',mode]):
-                with self.assertRaisesRegex(SystemExit,'Listing only'):lab.main()
-
-    def test_garage_requires_standalone_completed_world(self):
-        for mode in ('--guest','--campaign-guest','--listen-guest','--first-layer','--defer-scenes',
-                     '--route-check','--listing-only','--refresh-dynamic'):
-            with self.subTest(mode=mode),patch('sys.argv',['lab.py','.','steam-travel',
-                    '--completed-world','--garage-event',mode]):
-                with self.assertRaisesRegex(SystemExit,'Garage event'):lab.main()
 
     def test_map_receiver_requires_positive_test_and_valid_signature(self):
         fields=[Obj(Name=n,Class=Obj(Name=c+'Property'),PropertyFlags=128,
@@ -470,19 +444,6 @@ class LoaderTests(unittest.TestCase):
         self.assertFalse(self.seed.verified)
         self.assertTrue(self.probe.failed)
 
-    def test_cli_rejects_unscoped_loader(self):
-        for args in ([],['--guest'],['--listen-guest'],['--campaign-guest']):
-            with patch('sys.argv',['lab.py','.','steam-travel','--via-loader',*args]):
-                with self.assertRaisesRegex(SystemExit,'Loader'):lab.main()
-
-    def test_completed_cli_rejects_crossed_experiments(self):
-        for flags in (['--completed-world'],['--defer-scenes'],['--completed-world','--via-loader','--station-check'],
-                      ['--completed-world','--via-loader','--resume-journal','trial-12345678'],
-                      ['--completed-world','--via-loader','--defer-scenes','--first-layer'],
-                      ['--first-layer','--campaign-guest']):
-            with patch('sys.argv',['lab.py','.','steam-travel','--join-flow','selection',*flags]):
-                with self.assertRaisesRegex(SystemExit,'Completed world|Deferred layers|First layer'):lab.main()
-
 
 class AnnouncementTests(unittest.TestCase):
     def test_require_two_consistent_active_readbacks_on_new_session(self):
@@ -539,11 +500,6 @@ class StationTests(unittest.TestCase):
         self.gri.AddFastTravelLocation.assert_called_once_with(self.catalog[1])
         self.catalog.pop(1)
         self.assertFalse(lt_stations(self.gri,self.names,Mock(),True,self.sdk))
-
-    def test_no_guest_station_trial(self):
-        for flag in ('--guest','--listen-guest','--campaign-guest'):
-            with patch('sys.argv',['lab.py','.','steam-travel','--station-check','--via-loader',flag]):
-                with self.assertRaisesRegex(SystemExit,'Station check'):lab.main()
 
     def test_one_unique_definition_in_anemone_package(self):
         self.names[1]=self.catalog[1].Name='SanctuaryIntro'

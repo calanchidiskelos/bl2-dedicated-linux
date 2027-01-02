@@ -1,62 +1,8 @@
-"""Only runs inside the private network namespace. Summarize evidence, never print Steam identities."""
-from pathlib import Path
-import os,json,subprocess as sp,time,stat,socket
-from observe import local_ports
-from evidence import assess,exit_status,lan_ready,content_enumerated,campaign_ready,publication_evidence
-root=Path('/home/bl2/.steam/debian-installation')
-apps=root/'steamapps'
-game=apps/'common/Borderlands 2'
-prefix=apps/'compatdata/49520'
+"""Evaluate private session logs and native gameplay readiness on Windows."""
+import json
+import os
+import stat
 
-def seed_copy(folder,seed):
-    docs=folder/'pfx/drive_c/users/steamuser/Documents'
-    if not docs.is_dir():
-        return None
-    src,=seed.glob('*/Save0001.sav')
-    if not (src.parent.name.isdigit() and len(src.parent.name)==17 and
-            src.resolve()==src and src.is_file() and 24<src.stat().st_size<=262168):
-        raise ValueError('Invalid private reference')
-    destination=docs/'My games/Borderlands 2/WillowGame/SaveData'/src.parent.name/src.name
-    if destination.resolve()!=destination or folder.resolve()!=folder:
-        raise ValueError('Unexpected save destination')
-    destination.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-    with destination.open('xb') as fp:fp.write(src.read_bytes())
-    return destination
-
-def shutdown():
-    path=Path.home()/'.steam/steam.pipe'
-    # Do not signal a reader outside this PID namespace. A stale named pipe
-    # can survive a previous launch in the private client's home.
-    if not owned_fifo(path):
-        return
-    if path.is_fifo():
-        try:
-            fd=os.open(path,os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
-            try:
-                if stat.S_ISFIFO(os.fstat(fd).st_mode) and owned_fifo(path,fd):
-                    os.write(fd,b'steam -shutdown\n')
-            finally:os.close(fd)
-        except OSError:pass
-
-def owned_fifo(path, fd=None):
-    try:
-        info=path.lstat()
-        if not stat.S_ISFIFO(info.st_mode):
-            return False
-        if fd is not None and not os.path.samestat(info,os.fstat(fd)):
-            return False
-        for proc in Path('/proc').glob('[0-9]*'):
-            try:
-                if (proc/'comm').read_text().strip()!='steam':
-                    continue
-                for opened in (proc/'fd').iterdir():
-                    if os.path.samestat(info,opened.stat()):
-                        return True
-            except OSError:
-                continue
-    except OSError:
-        pass
-    return False
 
 def summary(p):
     if not p.is_file():return ''
@@ -305,10 +251,70 @@ def roundtrip_gate(rows,*,empty=False):
                 if empty:
                     if (r.get('players')!=0 or type(r.get('seconds')) not in (int,float)
                             or not 80<=r['seconds']<float('inf')):return 'failed'
-                elif r.get('players')!=1 or r.get('level')!=51 or r.get('equipped') is not True:
+                elif r.get('players')!=1 or r.get('level')!=50 or r.get('equipped') is not True:
                     return 'failed'
                 stable=True
     return phase
+
+_RESET_STEPS=('selection_reload','selection_fresh','selection_restored','manual_ready')
+
+def selection_resets(rows):
+    """Validate all partial reset histories before opening any slot. No new trip."""
+    from guest_travel_evidence import _counts,_time
+    progress={}
+    previous=-1
+    reopened=set()
+    left=set()
+    stable=set()
+    for r in rows:
+        if not isinstance(r,dict) or 'error' in r or r.get('event')=='failed':return None
+        leg=r.get('leg')
+        event=r.get('event')
+        if type(leg) is not int or leg not in (1,2):return None
+        if event=='reopen':
+            if leg in reopened:return None
+            reopened.add(leg)
+        if event=='leaving' and r.get('method')=='Logout' and leg in reopened and leg not in stable:
+            if leg in left:return None
+            left.add(leg)
+        if event=='stable':
+            if leg in progress and progress[leg]!='manual_ready':return None
+            stable.add(leg)
+        if event not in _RESET_STEPS:continue
+        if (leg not in left or leg in stable or r.get('world')!=TRIP_MAPS[leg].lower()
+                or not _time(r.get('wall')) or r['wall']<previous):return None
+        previous=r['wall']
+        i=_RESET_STEPS.index(event)
+        if progress.get(leg)!=(_RESET_STEPS[i-1] if i else None):return None
+        if i==0 and not _counts(r,players=0,local=0):return None
+        if i==1 and not _counts(r,game_state=0,gri_state=0):return None
+        if i>=2 and (not _counts(r,game_state=2,gri_state=2) or r.get('verified') is not True):return None
+        if i==3 and (not _counts(r,players=0,local=0,level=50,missions=287,stations=73,
+                                     open_slots=1,admission=leg+1+len(progress))
+                     or r.get('selection_verified') is not True or r.get('lan') is not True):return None
+        progress[leg]=event
+    return progress
+
+def permit_search(rows,state,*,selection=False):
+    """Only one explicit fresh search per destination and never after stability."""
+    leg={'reopen':1,'reopen2':2}.get(state)
+    if not leg:return 0
+    active=[r for r in rows if r.get('leg')==leg]
+    if selection:
+        progress=selection_resets(rows)
+        return leg if (progress and progress.get(leg)=='manual_ready'
+                       and not any(r.get('event')=='stable' for r in active)) else 0
+    matches=[i for i,r in enumerate(active) if r.get('event')=='manual_ready']
+    if len(matches)!=1:return 0
+    i=matches[0]
+    marker=active[i]
+    if not all(marker.get(k)==v for k,v in dict(local=0,players=0,world=TRIP_MAPS[leg].lower(),
+            missions=287,stations=73,level=50,game_state=4,gri_state=4,open_slots=1).items()):return 0
+    if marker.get('lan') is not True or marker.get('verified') is not True:return 0
+    if any(r.get('event') in ('stable','failed') for r in active):return 0
+    prior=[r.get('event') for r in active[:i]]
+    if 'reopen' not in prior or 'leaving' not in prior[prior.index('reopen')+1:]:return 0
+    return leg
 
 def reconnect_log_gate(path,*,round_trip=False):
     """Only trust complete, append-only snapshots from the registered terminal."""
@@ -332,6 +338,14 @@ def reconnect_log_gate(path,*,round_trip=False):
                     or 'error' in r for r in rows) or not terminal_ready(rows,reconnect=True,round_trip=round_trip)):
                 return 'failed'
             state=roundtrip_gate(rows) if round_trip else reconnect_gate(rows)
+            if round_trip and os.environ.get('BL2_LAB_RESUME')=='1':
+                selection=os.environ.get('BL2_SELECTION_RECOVERY')=='1'
+                if selection:
+                    resets=selection_resets(rows)
+                    if resets is None:return 'failed'
+                    leg={'reopen':1,'reopen2':2}.get(state)
+                    gate.reset_leg=leg if leg in resets else 0
+                gate.search_leg=permit_search(rows,state,selection=selection)
             stamp,snapshot=key,data
             return state
         except (OSError,ValueError,TypeError,RecursionError):
@@ -357,10 +371,73 @@ def relay_verified(traffic,legs):
     samples=[(0,0),*starts,(traffic['to_game'],traffic['from_game'])]
     return all(a<c and b<d for (a,b),(c,d) in zip(samples,samples[1:]))
 
-def process_stamp(proc):
-    # Field 22, counted after the closing parenthesis of the process name.
-    # Keep the identifier private and report only whether it stayed the same.
-    return proc.name,int((proc/'stat').read_text().rsplit(')',1)[1].split()[19])
+def selection_path(path,travel):
+    """Allow exactly one extra instance of a destination with a proven reset."""
+    resets=selection_resets(travel)
+    if resets is None or any(v!='manual_ready' for v in resets.values()):return False
+    expected=[name.lower() for leg,name in enumerate(TRIP_MAPS) for _ in range(1+(leg in resets))]
+    return expected[0] in path and path[path.index(expected[0]):]==expected
+
+def selection_recovered(travel,worlds,startup,traffic):
+    """Measure successful admissions independently, excluding each failed interval."""
+    from guest_travel_evidence import _counts,_time
+    from reconnect_evidence import _SAVE_EVENTS,_transfer_times,roundtrip_timeline
+    resets=selection_resets(travel)
+    if (not resets or any(v!='manual_ready' for v in resets.values())
+            or roundtrip_gate(travel)!='reopen2' or not relay_verified(traffic,2)
+            or [r.get('leg') for r in travel if r.get('event')=='stable']!=[1,2]
+            or any(not isinstance(r,dict) or 'error' in r for r in [*worlds,*startup])):
+        return False
+    config=[r for r in travel if r.get('event')=='registered']
+    if (len(config)!=1 or config[0].get('lab_resume') is not True
+            or config[0].get('selection_recovery') is not True):return False
+    expected=[('manual_'+event,leg) for leg in resets for event in ('search','answer')]
+    if traffic.get('manual')!=expected:return False
+    for leg in resets:
+        before=traffic['reopens'][leg-1]
+        after=traffic['reopens'][1] if leg==1 else (traffic['to_game'],traffic['from_game'])
+        middle=traffic.get('answered',{}).get(leg)
+        if not middle or not all(a<b<c for a,b,c in zip(before,middle,after)):return False
+
+    route=[(leg,leg in resets and not retry) for leg in (0,1,2) for retry in range(1+(leg in resets))]
+    pre=[r for r in worlds if r.get('event')=='begin/Engine.GameInfo:PreLogin']
+    post=[r for r in worlds if r.get('event')=='WillowGame.WillowCoopGameInfo:PostLogin']
+    starts=[r for r in startup if r.get('guest_boundary')=='prelogin']
+    if (not len(pre)==len(post)==len(starts)==len(route)
+            or not all(_time(r.get('wall')) for r in pre+post)
+            or not all(_time(r.get('t')) for r in starts)):return False
+    removed=[]
+    for i,(leg,interrupted) in enumerate(route):
+        target=TRIP_MAPS[leg].lower()
+        begin,joined=pre[i]['wall'],post[i]['wall']
+        end=pre[i+1]['wall'] if i+1<len(pre) else float('inf')
+        if (not begin<joined<end or str(pre[i].get('world')).lower()!=target
+                or str(post[i].get('world')).lower()!=target
+                or not _counts(pre[i],players=0,local=0) or not _counts(post[i],players=1,local=0)):
+            return False
+        upper=starts[i+1]['t'] if i+1<len(starts) else float('inf')
+        seen=_transfer_times(startup,i+1,starts[i]['t'],upper,{})
+        if not all(k in seen for k in (_SAVE_EVENTS[:3] if interrupted else _SAVE_EVENTS)):
+            return False
+        if not interrupted:continue
+        marker={r['event']:r for r in travel if r.get('leg')==leg}
+        reset=marker['selection_reload'].get('wall')
+        ready=marker['manual_ready'].get('wall')
+        exits=[r for r in worlds if r.get('event')=='WillowGame.WillowCoopGameInfo:Logout'
+               and _time(r.get('wall')) and joined<r['wall']<end]
+        if (len(exits)!=1 or not _counts(exits[0],local=0,players=0) or
+                not marker['reopen']['wall']<begin<joined<exits[0]['wall']<reset<ready<end or
+                not _counts(marker['manual_ready'],admission=i+2)):
+            return False
+        if any(not _counts(r,local=0,players=0) for r in worlds
+               if _time(r.get('wall')) and reset<=r['wall']<end):return False
+        removed.append((begin,end))
+    # Keep both real departures, their original reopen events and all samples
+    # from successful logins. A partial confirmation before recovery cannot count.
+    def retained(row):
+        return not any(start<=row.get('wall',-1)<stop for start,stop in removed)
+    return roundtrip_timeline([r for r in travel if retained(r)],
+                              [r for r in worlds if retained(r)])['sustained']
 
 def recovery_ready(travel,worlds,traffic):
     """Only reopen after the first relay ended and an empty final world was measured again."""
@@ -384,393 +461,10 @@ def recovery_ready(travel,worlds,traffic):
             or marker.get('world')!='interlude_p' or str(last.get('world')).lower()!='interlude_p'
             or last.get('game')!='WillowCoopGameInfo'):
         return False
-    for row,fields in ((marker,dict(players=0,local=0,missions=287,stations=73,level=51,
+    for row,fields in ((marker,dict(players=0,local=0,missions=287,stations=73,level=50,
                                    game_state=4,gri_state=4,open_slots=1)),
                        (last,dict(net=1,limit=1,players=0,local=0,identities=0,loading=0))):
         if any(type(row.get(k)) is not int or row[k]!=v for k,v in fields.items()):return False
         if any(type(row.get(k)) not in (float,int) or not 0<=row[k]<float('inf')
                for k in ('wall','seconds')):return False
     return all(0<last[k]-marker[k]<=12 for k in ('wall','seconds'))
-
-def run(emit,watch=False):
-    if any(prefix.iterdir()) or any(p.exists()!=watch for p in (game/'Binaries/Win32/ddraw.dll',game/'Binaries/Win32/Plugins',game/'sdk_mods')):
-        raise SystemExit('Game environment is not clean')
-    if watch and sorted(p.name for p in (game/'sdk_mods').iterdir())!=['__main__.py']:
-        raise SystemExit('Unexpected SDK modification')
-    if [v for k,v in socket.if_nameindex()]!=['lo']:raise SystemExit('Not offline')
-    hidden={'stdout':sp.DEVNULL,'stderr':sp.DEVNULL}
-    Path('/tmp/.X11-unix').mkdir(mode=0o700,exist_ok=True)
-    x=sp.Popen(['Xvfb',os.environ['DISPLAY'],'-nolisten','tcp','-screen','0','960x600x24','-noreset','-extension','MIT-SHM'],**hidden)
-    for _ in range(60):
-        if Path('/tmp/.X11-unix/X71').is_socket():break
-        time.sleep(.1)
-    if x.poll() is not None or not Path('/tmp/.X11-unix/X71').is_socket():raise SystemExit('No display')
-    wm=sp.Popen(['/opt/bl2/usr/bin/openbox','--sm-disable'],env={**os.environ,'XDG_DATA_DIRS':'/opt/bl2/usr/share:/usr/share'},**hidden)
-    target=os.environ['BL2_LAB_LEVEL']
-    menu=os.environ.get('BL2_LAB_MENU')=='1'
-    view=None
-    if menu and os.environ.get('BL2_MENU_VIEW')=='1':
-        from menu_view import MenuView
-        view=MenuView()
-    args=['/usr/games/steam','-offline','-silent','-language','italian','-applaunch','49520']
-    args+=['-BL2LabMenu'] if menu else ['server',target+'?dedicated=true?bIsLanMatch=true?MaxPlayers=1']
-    emit(requested_offline=True,new_prefix=True,launch='menu' if menu else 'server',requested_map=target)
-    start=time.monotonic()
-    prev=None
-    ever=False
-    last_game=0
-    base=Path('/tmp/steam-49520.log')
-    udp_since=None
-    s=''
-    udp_seconds=peak_udp=0
-    listing=os.environ.get('BL2_LISTING_ONLY')=='1'
-    peer=Path('/run/bl2-peer').is_dir()
-    guest=peer and not listing
-    replies=[]
-    traffic={}
-    seed=Path('/run/bl2-seed')
-    staging=seed.is_dir()
-    campaign=os.environ.get('BL2_CAMPAIGN_GUEST')=='1'
-    normal=os.environ.get('BL2_LISTEN_GUEST')=='1'
-    via_loader=os.environ.get('BL2_VIA_LOADER')=='1'
-    complete=os.environ.get('BL2_COMPLETED_WORLD')=='1'
-    reference_level=int(os.environ['BL2_REFERENCE_LEVEL']) if complete else None
-    first_layer=os.environ.get('BL2_FIRST_LAYER')=='1' or os.environ.get('BL2_DEFER_SCENES')=='1'
-    route=os.environ.get('BL2_ROUTE_CHECK')=='1'
-    terminal=os.environ.get('BL2_GUEST_TRAVEL')=='1'
-    reconnect=os.environ.get('BL2_RECONNECT')=='1'
-    round_trip=os.environ.get('BL2_ROUND_TRIP')=='1'
-    recover_dust=os.environ.get('BL2_RECOVER_DUST')=='1'
-    recovery_started=False
-    recovery_ports=set()
-    retry_traffic={}
-    if recover_dust and not (round_trip and guest and campaign and terminal
-            and os.environ.get('BL2_NATIVE_REJOIN')=='1' and os.environ.get('BL2_DISCOVERY')=='1'
-            and os.environ.get('BL2_PRIVATE_BROADCAST')=='1'):
-        raise SystemExit('Missing Dust recovery checks')
-    legs=2 if round_trip else 1
-    process_key=None
-    unchanged=True
-    if round_trip and not (reconnect and os.environ.get('BL2_EMPTY_CLEANUP')=='1'
-            and (not route or os.environ.get('BL2_EMPTY_LAN_CHECK')=='1')):
-        raise SystemExit('Missing round trip checks')
-    if reconnect and not terminal:raise SystemExit('Missing terminal checks')
-    if terminal and not (via_loader and complete and not listing and not normal and
-                         ((route and not peer) or (not route and campaign and guest))):
-        raise SystemExit('Invalid terminal route')
-    if os.environ.get('BL2_GARAGE_EVENT')=='1' and (not complete or peer or first_layer or normal
-            or campaign or route or os.environ.get('BL2_REFRESH_DYNAMIC')=='1'):
-        raise SystemExit('Garage event requires a standalone completed world')
-    if listing and (not peer or not complete or campaign or normal or route):
-        raise SystemExit('Invalid search-only experiment')
-    if os.environ.get('BL2_REFRESH_DYNAMIC')=='1' and (not complete or guest or first_layer or normal or campaign or route):
-        raise SystemExit('Dynamic refresh requires the empty completed world')
-    if route and (not complete or guest or first_layer or normal or campaign):
-        raise SystemExit('Route check is only for the empty completed world')
-    if complete and (not via_loader or os.environ.get('BL2_MISSION_TRACK')!='1'
-                     or os.environ.get('BL2_JOIN_FLOW')!='selection' or os.environ.get('BL2_MISSION_COUNT')!='287'):
-        raise SystemExit('Invalid completed experiment')
-    if via_loader and (menu or staging or target!='Interlude_P' or guest!=campaign):
-        raise SystemExit('Invalid dedicated Loader trial')
-    if normal and not (watch and menu and guest and staging and view and not campaign
-            and os.environ.get('BL2_DISCOVERY')=='1' and os.environ.get('BL2_PRIVATE_BROADCAST')=='1'):
-        raise SystemExit('Normal LAN requires an isolated host and guest')
-    if campaign and (not guest or staging or menu or target not in ('Glacial_P','Interlude_P')):
-        raise SystemExit('Private LAN campaign cannot mount a save')
-    expected=int(os.environ['BL2_MISSION_COUNT']) if campaign or via_loader else 0
-    if staging and not normal and (guest or menu or os.environ.get('BL2_INIT_COMPATIBILITY')!='1'):
-        raise SystemExit('Incompatible trial')
-    staged=None
-    link=None
-    ended=None
-    discovery=os.environ.get('BL2_DISCOVERY')=='1'
-    beacon_since=None
-    beacon_seconds=0
-    announced=False
-    # Allow a slow first DLC load, then the same limited guest window as before.
-    deadline=start+(2200 if normal else 795 if guest else 285 if view else 142 if os.environ.get('BL2_DLC_TRACE')=='1' else 120 if discovery else 180)
-    if guest and round_trip and os.environ.get('BL2_NATIVE_REJOIN')=='1':
-        deadline=start+(1290 if recover_dust else 925)
-    if staging and os.environ.get('BL2_WORLD_SEED')=='1':deadline=start+161
-    selecting=os.environ.get('BL2_JOIN_FLOW')=='selection'
-    shot_origin=os.environ.get('BL2_SHOT_ORIGIN')=='1'
-    if selecting and not guest:deadline=start+(202 if os.environ.get('BL2_VIA_LOADER')=='1' else 175)
-    if route:
-        long_check=round_trip and os.environ.get('BL2_TRAVEL_PURGE_WINDOW')=='1'
-        deadline=start+(520 if long_check else 395 if round_trip else 275 if reconnect else 216)
-    steam=sp.Popen(args,**hidden)
-    audio_at=30 if os.environ.get('BL2_LAB_AUDIO')=='1' else None
-    try:
-        while time.monotonic()<deadline:
-            now=time.monotonic()
-            t=round(now-start,1)
-            names=[]
-            processes=[]
-            for pid in Path('/proc').glob('[0-9]*'):
-                try:
-                    name=(pid/'comm').read_text().strip().lower()
-                    names.append(name)
-                    if round_trip and name=='borderlands2.ex':processes.append(process_stamp(pid))
-                except OSError:pass
-            bl2='borderlands2.ex' in names
-            if round_trip and (process_key is not None or (bl2 and udp_since is not None)):
-                if len(processes)!=1 or (process_key is not None and processes[0]!=process_key):
-                    unchanged=False
-                    emit(process_changed=True)
-                    break
-                process_key=processes[0]
-            if bl2 and audio_at is not None and t>=audio_at:
-                audio_at=t+30
-                try:
-                    from private_audio import inspect_audio
-                    emit(private_audio=inspect_audio(),elapsed=t)
-                except Exception:
-                    audio_at=None
-                    emit(audio_probe_unavailable=True)
-            if staging and staged is None:
-                staged=seed_copy(prefix,seed)
-                if staged is not None:emit(staged_reference=True,elapsed=t,already_in_game=bl2)
-            if view and bl2 and link is None:
-                view.check(emit)
-                if (Path('/run/bl2-view/finish').is_file() and t>=130):
-                    emit(menu_observation_complete=True)
-                    break
-            if bl2:ever=True; last_game=now
-            ports=local_ports()
-            if bl2 and ('udp',14001) in ports:
-                if beacon_since is None:
-                    beacon_since=now
-                    emit(beacon_14001=True,elapsed=t)
-                beacon_seconds=now-beacon_since
-            else:
-                if beacon_since is not None:emit(beacon_14001=False,elapsed=t)
-                beacon_since=None
-                beacon_seconds=0
-            logs=list(prefix.glob('pfx/drive_c/users/*/Documents/My [Gg]ames/Borderlands 2/WillowGame/Logs/Launch.log'))
-            s=summary(logs[0]) if logs else ''
-            state=(int(t//10), 'steam' in names,'launcher.exe' in names,bl2,bool(logs),bool(s),('udp',7777) in ports)
-            if not (bl2 and state[-1]):
-                udp_since=None
-            elif udp_since is None:
-                udp_since=now
-            udp_seconds=now-udp_since if udp_since is not None else 0
-            peak_udp=max(udp_seconds,peak_udp)
-            if not route and (guest or discovery) and link is None and udp_seconds>=10 and not announced:
-                snap=observations(game/'sdk_mods/world.jsonl')
-                lan_rows=observations(game/'sdk_mods/lan.jsonl') if discovery else []
-                available=not discovery or lan_ready(lan_rows,beacon_seconds)
-                if terminal:
-                    travel=observations(game/'sdk_mods/guest_travel.jsonl')
-                    available=available and terminal_ready(travel,protected=not reconnect,reconnect=reconnect,round_trip=round_trip)
-                if selecting:
-                    available=available and selection_ready(observations(game/'sdk_mods/join.jsonl'))
-                if shot_origin:
-                    available=available and origin_ready(observations(game/'sdk_mods/origin.jsonl'))
-                if os.environ.get('BL2_MISSION_TRACK')=='1':
-                    available=available and mission_ready(observations(game/'sdk_mods/mission.jsonl'),complete=complete)
-                if guest and os.environ.get('BL2_REFRESH_CONTENT')=='1':
-                    available=available and content_enumerated(lan_rows)
-                if via_loader:
-                    steps=observations(game/'sdk_mods/loader.jsonl')
-                    events=observations(game/'sdk_mods/compare.jsonl')
-                    available=available and loader_ready(steps,events,require_early=first_layer)
-                    if complete:available=available and stations_ready(steps) and announcement_ready(lan_rows,reference_level)
-                if campaign or via_loader:
-                    available=available and campaign_ready(snap,observations(game/'sdk_mods/dlc.jsonl'),
-                        observations(game/'sdk_mods/startup.jsonl'),expected,target,complete=complete)
-                if normal:
-                    if normal_peer_allowed(staged,lan_rows,observations(game/'sdk_mods/startup.jsonl'),
-                            udp_seconds,beacon_seconds):
-                        announced=True
-                        deadline=min(deadline,now+795)
-                        emit(normal_lan=True,local=1,lan_ready=True)
-                elif available and assess(s,snap,udp_seconds,target)['dedicated']:
-                    announced=True
-                    if via_loader:emit(loader_confirmed=True,early_journal=loader_ready(steps,events))
-                    if complete:emit(completed_world=True,stations=73,no_active=True,
-                                     advertised_playthrough=2,advertised_level=reference_level)
-                    if listing:deadline=min(start+375,now+195)
-                    elif complete and not guest:deadline=min(deadline,now+12)
-                    if campaign:emit(campaign_ready=True,missions=expected,dlc=36,compatibility=21,local=0)
-                    emit(dedicated_map=target,server_no_local_player=True,lan_ready=discovery)
-                if peer and announced:
-                    from threading import Thread
-                    from lan_peer import listen
-                    broadcast=os.environ.get('BL2_PRIVATE_BROADCAST')=='1'
-                    def relay():
-                        def relay_event(**values):
-                            if values.get('link')=='client_eof':traffic['eof']=True
-                            if terminal and 'from_game' in values:
-                                traffic.update({k:values[k] for k in ('from_game','to_game')})
-                                if values.get('link')=='reopen':
-                                    traffic.setdefault('reopens',[]).append((values['to_game'],values['from_game']))
-                            emit(**values)
-                        options={'gate':reconnect_log_gate(game/'sdk_mods/guest_travel.jsonl',round_trip=round_trip),
-                                 'round_trip':round_trip} if reconnect else {}
-                        if recover_dust:options['recovery_ports']=recovery_ports
-                        replies.append(listen(deadline,relay_event,discovery,broadcast,search_only=listing,**options))
-                    link=Thread(target=relay,daemon=True)
-                    link.start()
-            if guest and t>(1400 if normal else 215 if campaign else 160) and link is None:break
-            if via_loader and link is None and any('error' in row for row in observations(game/'sdk_mods/loader.jsonl')):
-                emit(loader_aborted=True)
-                break
-            if terminal and link is None and any(r.get('event')=='failed' for r in observations(game/'sdk_mods/guest_travel.jsonl')):
-                emit(terminal_aborted=True)
-                break
-            if route and any(row.get('route_done') for row in observations(game/'sdk_mods/loader.jsonl')):
-                break
-            if route and reconnect and udp_seconds>=10 and any(row.get('event')=='empty_stable'
-                    and row.get('leg')==legs
-                    for row in observations(game/'sdk_mods/guest_travel.jsonl')):
-                break
-            if complete and not route and link is None and any(row.get('action')=='failed'
-                    for row in observations(game/'sdk_mods/lan.jsonl')):
-                emit(announcement_aborted=True)
-                break
-            if recovery_started and link.is_alive():
-                # Do not keep accepting a search after the in-game recovery
-                # window expired. A pending player still needs time to exit.
-                travel=observations(game/'sdk_mods/guest_travel.jsonl')
-                if any(r.get('event')=='failed' for r in travel):
-                    recent=observations(game/'sdk_mods/world.jsonl')
-                    if recent and recent[-1].get('players')==0:
-                        emit(recovery_aborted=True)
-                        break
-            if link is not None and not link.is_alive():
-                if ended is None:ended=now
-                retry=(recover_dust and not recovery_started and traffic.get('eof') is True
-                       and relay_verified(traffic,2) and len(recovery_ports)==4)
-                if (retry and bl2 and unchanged and process_key is not None and udp_seconds>=10
-                        and beacon_seconds>=2 and deadline-now>=345):
-                    travel=observations(game/'sdk_mods/guest_travel.jsonl')
-                    snap=observations(game/'sdk_mods/world.jsonl')
-                    if any(r.get('event') in ('failed','stable') and r.get('leg')==2 for r in travel):
-                        break
-                    if recovery_ready(travel,snap,traffic) and assess(s,snap,udp_seconds,target)['dedicated']:
-                        # The first listener has returned and unlinked its private socket.
-                        # The manual channel has no travel permissions or further retries.
-                        recovery_started=True
-                        ended=None
-                        def recovery_relay():
-                            def report(**values):
-                                if 'from_game' in values:retry_traffic.update(values)
-                                emit(**dict(values,recovery=True))
-                            listen(min(deadline,time.monotonic()+345),report,True,True,
-                                   recovery=True,recovery_ports=recovery_ports)
-                        link=Thread(target=recovery_relay,daemon=True)
-                        link.start()
-                        continue
-                if listing or now-ended>=(95 if retry else 15):break
-            if prev!=state:
-                emit(elapsed=t,steam=state[1],launcher=state[2],game=bl2,game_log=bool(logs),log_size=len(s),local_7777=state[-1])
-                prev=state
-            if steam.poll() is not None and 'steam' not in names and t>6:break
-            if ever and not bl2 and now-last_game>4:break
-            if t>110 and not ever and not state[2]:break
-            time.sleep(.15 if staging and staged is None else .5)
-        if staging:
-            emit(reference_unchanged=bool(staged and staged.is_file() and
-                 staged.read_bytes()==next(seed.glob('*/Save0001.sav')).read_bytes()))
-        proton=summary(base)
-        rows=observations(game/'sdk_mods/world.jsonl') if watch else []
-        result=assess(s,rows,udp_seconds,target)
-        if reconnect:result=assess(s,rows,udp_seconds,TRIP_MAPS[legs])
-        if normal:
-            result={'normal_lan':announced,'guest_roundtrip':normal_outcome(rows)}
-        elif menu:
-            from evidence import menu_observed
-            result['menu_observed']=menu_observed(s,rows) and not peak_udp
-        if route:
-            from evidence import route_ready
-            result['route_verified']=bool(bl2 and result['dedicated'] and 'fatal error' not in proton.lower()
-                and not (logs and any(logs[0].parent.glob('*.dmp')))
-                and route_ready(observations(game/'sdk_mods/loader.jsonl'),rows))
-        elif discovery:
-            result['lan_ready']=announced
-        if listing:
-            result['listing_verified']=bool(announced and replies==[True] and result['dedicated']
-                and announcement_ready(observations(game/'sdk_mods/lan.jsonl'),reference_level)
-                and not any(r.get('players') or r.get('local') for r in rows))
-        if selecting and guest:
-            result['publication']=publication_evidence(observations(game/'sdk_mods/join.jsonl'))
-        if terminal:
-            travel=observations(game/'sdk_mods/guest_travel.jsonl')
-            result['terminal_ready']=terminal_ready(travel,protected=guest and not reconnect,reconnect=reconnect,round_trip=round_trip)
-            transition='loader' if os.environ.get('BL2_LOADER_TRANSITION')=='1' else 'exampleentry'
-            result['transition_count']=transition_count(s,transition)
-            if reconnect:
-                from evidence import WORLD
-                path=[p.lower() for p in WORLD.findall(s)]
-                if round_trip:
-                    result['same_process']=unchanged and process_key is not None
-                    result['round_trip']=True
-                gate_state=roundtrip_gate(travel,empty=route) if round_trip else reconnect_gate(travel)
-                restart_ok=(result['terminal_ready'] and bl2 and result['dedicated']
-                            and (not round_trip or result['same_process'])
-                            and gate_state==('reopen2' if round_trip else 'reopen')
-                            and path[-(legs+1):]==[p.lower() for p in TRIP_MAPS[:legs+1]]
-                            and all(any(r.get('method')=='ProcessClientTravel' and r.get('leg')==leg
-                                and r.get('seamless') is False for r in travel) for leg in range(1,legs+1))
-                            and 'fatal error' not in proton.lower() and not (logs and any(logs[0].parent.glob('*.dmp'))))
-                result['reopened']=bool(restart_ok)
-                if route:
-                    result['route_verified']=bool(restart_ok and not any(r.get('players') or r.get('local') for r in rows)
-                        and [r.get('leg') for r in travel if r.get('event')=='empty_stable'
-                            and r.get('seconds',0)>=80 and r.get('verified') is True]==list(range(1,legs+1)))
-                    if os.environ.get('BL2_EMPTY_LAN_CHECK')=='1':
-                        result['lan_retained']=bool(beacon_seconds>=80 and retained_announcement(travel,round_trip=round_trip)
-                            and announcement_ready(observations(game/'sdk_mods/lan.jsonl'),reference_level))
-                        result['route_verified'] &= result['lan_retained']
-                else:
-                    from reconnect_evidence import timeline,roundtrip_timeline
-                    stats=roundtrip_timeline(travel,rows) if round_trip else timeline(travel,rows)
-                    result['reconnect_traffic']=relay_verified(traffic,legs)
-                    result['rejoined']=bool(restart_ok and result['reconnect_traffic'] and result['one_peer']
-                                            and stats['rejoined'])
-                    result['sustained']=result['rejoined'] and stats['sustained']
-                    if recover_dust:
-                        from reconnect_evidence import recovered_dust
-                        result['manual_channel']=recovery_started
-                        result['recovered_dust']=bool(recovery_started and restart_ok and result['reconnect_traffic']
-                            and retry_traffic.get('from_search')==1 and retry_traffic.get('to_search')==1
-                            and retry_traffic.get('to_game',0)>0 and retry_traffic.get('from_game',0)>0
-                            and recovered_dust(travel,rows,observations(game/'sdk_mods/startup.jsonl')))
-            elif route:
-                result['route_verified']=bool(result['route_verified'] and result['terminal_ready']
-                                              and result['transition_count']==2)
-            else:
-                from guest_travel_evidence import guest_legs
-                confirmed=guest_legs(travel,rows,transition)
-                result['guest_legs']=min(confirmed,result['transition_count']) if (announced and bl2 and result['terminal_ready']
-                    and traffic.get('from_game',0)>0 and traffic.get('to_game',0)>0
-                    and 'ShutdownAfterError' not in s and 'fatal error' not in proton.lower()
-                    and not (logs and any(logs[0].parent.glob('*.dmp')))) else 0
-                result['terminal_protected']=result['terminal_ready']
-                result['blocked_requests']=sum(r.get('event')=='blocked' and r.get('phase')=='protected' for r in travel)
-        emit(ever_game=ever,observations=len(rows),udp_seconds=round(udp_seconds,1),
-             beacon_seconds=round(beacon_seconds,1),
-             longest_udp_seconds=round(peak_udp,1),engine_error='ShutdownAfterError' in s,
-             dump_found=bool(logs and any(logs[0].parent.glob('*.dmp'))),
-             fatal_seen='fatal error' in proton.lower(),
-             steam_initialized='STEAMWORKS initialized 1' in s,
-             proton_log=bool(proton),api_failure_seen='SteamAPI_Init() failed' in proton,
-             server_command_seen='Command line: server '+target+'?' in s,**result)
-    finally:
-        if peer:
-            Path('/run/bl2-peer/guest.sock').unlink(missing_ok=True)
-        shutdown()
-        try:steam.wait(timeout=25)
-        except sp.TimeoutExpired:
-            emit(clean_exit=False)
-            raise SystemExit(4)
-        else:emit(steam_exit=steam.returncode)
-    if steam.returncode!=0:return 4
-    if not ever:return 2
-    if route:return 0 if result['route_verified'] else 6
-    if reconnect:return 0 if result['sustained'] or result.get('recovered_dust') else 6
-    if terminal and not result.get('terminal_protected'):return 6
-    if listing:return 0 if result['listing_verified'] else 6
-    if normal:return 0 if announced and result['guest_roundtrip'] else 8
-    if menu:return 0 if result['menu_observed'] else 7
-    return exit_status(result,guest)

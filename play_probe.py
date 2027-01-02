@@ -58,7 +58,7 @@ def gp_guest(world,engine):
     if pri is None:return None
     pc=pri.Owner
     if (pc is None or str(pc.Class.Name)!='WillowPlayerController' or pc.WorldInfo!=world
-            or pc.bDeleteMe is not False or pc.PlayerReplicationInfo!=pri or pri.ExpLevel!=51):
+            or pc.bDeleteMe is not False or pc.PlayerReplicationInfo!=pri or pri.ExpLevel!=50):
         return None
     return pc
 
@@ -152,7 +152,7 @@ class PlayProbe:
                         or len(world.GRI.PRIArray)!=1):return
                 pri=world.GRI.PRIArray[0]
                 pawn=pri.Owner.Pawn
-                if (pri.ExpLevel!=51 or str(pri.Owner.Class.Name)!='WillowPlayerController'
+                if (pri.ExpLevel!=50 or str(pri.Owner.Class.Name)!='WillowPlayerController'
                         or pri.Owner.bDeleteMe or pawn is None or pawn.Controller!=pri.Owner
                         or pawn.Weapon!=gun):return
                 key=(iw_route(gun),iw_route(pawn))
@@ -337,7 +337,7 @@ class PlayProbe:
         if (iw_start_state(world.Game)!=4 or iw_start_state(world.GRI)!=4
                 or not events.get('ApplyInventorySaveGameData') or pc.Pawn is None
                 or pc.Pawn.Controller!=pc or pri.bSaveGameLoaded is not True
-                or pc.GetExpLevelLoadedFromSavedGame()!=51 or pc.Pawn.GetExpLevel()!=51
+                or pc.GetExpLevelLoadedFromSavedGame()!=50 or pc.Pawn.GetExpLevel()!=50
                 or world.TimeSeconds<self.last+4):return
         self.last=world.TimeSeconds
         try:journal=self.journal(world,pc,seed)

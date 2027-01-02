@@ -3,11 +3,8 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
-import lab
-from platform_lab import travel_purge_config
-from steam_session import (process_stamp, reconnect_log_gate, recovery_ready, relay_verified,
+from steam_session import (reconnect_log_gate, recovery_ready, relay_verified,
                            retained_announcement, roundtrip_gate, terminal_ready)
 
 
@@ -24,16 +21,11 @@ def leg(number, empty=False):
         item('reopen',**good,players=0),
         *([item('lan_check',world=b.lower(),stage='retained',seconds=82,verified=True)] if empty else []),
         item('empty_stable',**good,seconds=82,players=0)
-        if empty else item('stable',**good,players=1,equipped=True,level=51,seconds=120)
+        if empty else item('stable',**good,players=1,equipped=True,level=50,seconds=120)
     ]
 
 
 class RoundTripTests(unittest.TestCase):
-    def test_recovery_requires_private_native_rejoins(self):
-        for flags in ([],['--round-trip'],['--round-trip','--campaign-guest','--native-rejoin']):
-            with patch('sys.argv',['lab','.','steam-travel','--recover-dust',*flags]):
-                with self.assertRaisesRegex(SystemExit,'Dust recovery requires'):lab.main()
-
     def test_recovery_gate_requires_closed_relay_and_later_empty_world(self):
         config=dict(event='registered',guards=6,leg=1,world='interlude_p',seamless=True,
                     native_rejoin=True,recover_dust=True,empty=False,
@@ -41,7 +33,7 @@ class RoundTripTests(unittest.TestCase):
         station=[dict(event='station',key=k,leg=1,ok=True) for k in ('interlude','sanctuary')]
         left=[dict(event='leaving',method=k,leg=2) for k in ('Destroyed','Logout')]
         marker=dict(event='recovery_ready',leg=2,world='interlude_p',wall=110,seconds=50,
-                    verified=True,lan=True,missions=287,stations=73,level=51,local=0,players=0,
+                    verified=True,lan=True,missions=287,stations=73,level=50,local=0,players=0,
                     open_slots=1,game_state=4,gri_state=4)
         live=dict(net=1,players=0,local=0,limit=1,loading=0,identities=0,world='Interlude_P',
                   game='WillowCoopGameInfo',wall=112,seconds=52)
@@ -59,51 +51,6 @@ class RoundTripTests(unittest.TestCase):
             self.assertFalse(recovery_ready(log,[dict(live,**{k:v})],traffic))
         for change in (dict(eof=False),dict(from_game=21),dict(reopens=[])):
             self.assertFalse(recovery_ready(log,[live],dict(traffic,**change)))
-
-    def test_native_timer_rejects_empty_or_combined_trials(self):
-        for flags in ([],['--round-trip'],['--round-trip','--campaign-guest','--lan-ip'],
-                      ['--round-trip','--campaign-guest','--travel-purge-window'],
-                      ['--round-trip','--campaign-guest','--cleanup-before-departure']):
-            with patch('sys.argv',['lab','.','steam-travel','--native-rejoin',*flags]):
-                with self.assertRaisesRegex(SystemExit,'Native rejoin requires'):lab.main()
-
-    def test_purge_window_is_an_exclusive_temporary_override(self):
-        keys=b'TimeBetweenPurgingPendingKillObjects'
-        data=b'\r\n[Engine.Engine]\r\nNetworkDevice=original\r\n'
-        base=b'[Engine.Engine]\r\n'+keys+b'=60\r\n'
-        changed=travel_purge_config(data,base)
-        self.assertEqual(changed.replace(keys+b'=180\r\n',b''),data)
-        for copy,original in ((data+data,base),(data,b''),(data+keys+b'=60',base),
-                              (data,base+base),(data,base.replace(b'=60',b'=600'))):
-            with self.assertRaises(ValueError):travel_purge_config(copy,original)
-        for flags in ([],['--round-trip','--lan-ip'],['--round-trip','--cleanup-before-departure']):
-            with patch('sys.argv',['lab','.','steam-travel','--travel-purge-window',*flags]):
-                with self.assertRaisesRegex(SystemExit,'Purge window requires'):lab.main()
-
-    def test_source_cleanup_requires_round_trip_with_default_driver(self):
-        for flags in ([],['--round-trip','--lan-ip']):
-            with patch('sys.argv',['lab','.','steam-travel','--cleanup-before-departure',*flags]):
-                with self.assertRaisesRegex(SystemExit,'standard round-trip driver'):lab.main()
-
-    def test_driver_comparison_limited_to_complete_round_trip_in_selection_mode(self):
-        flags=('--lan-ip --via-loader --completed-world --guest-travel --terminal-reconnect '
-               '--cleanup-before-rejoin --join-flow selection --refresh-before-travel --init-compatibility '
-               '--world-seed --mission-track --early-journal --dlc-trace --discover --broadcast '
-               '--reference-save sample.sav --private-audio --compare-init').split()
-        for mode in ('--route-check --empty-lan-check',
-                     '--campaign-guest --play-probe --shot-origin --instant-bullets'):
-            with tempfile.TemporaryDirectory() as d:
-                args=['lab',str(Path(d)/'missing'),'steam-travel',*flags,*mode.split()]
-                with patch('sys.argv',args):
-                    with self.assertRaisesRegex(SystemExit,'Join flow requires'):lab.main()
-                with patch('sys.argv',args+['--round-trip']):
-                    with self.assertRaises(FileNotFoundError):lab.main()
-
-    def test_explicit_option_needs_cleanup_and_empty_lan_check(self):
-        for args in ([],['--terminal-reconnect'],
-                     ['--terminal-reconnect','--cleanup-before-rejoin','--route-check']):
-            with patch('sys.argv',['lab','.','steam-travel','--round-trip',*args]):
-                with self.assertRaisesRegex(SystemExit,'Round trip requires'):lab.main()
 
     def test_one_log_for_both_trips_and_no_third_departure(self):
         headers=[dict(event='registered',guards=6,leg=1,world='interlude_p',seamless=True,
@@ -171,12 +118,3 @@ class RoundTripTests(unittest.TestCase):
         for patch_data in [dict(to_game=4),dict(from_game=4),dict(reopens=[(2,2)]),
                            dict(reopens=[(2,2),(2,4)]),dict(reopens=[(0,0),(4,4)])]:
             self.assertFalse(relay_verified({**ok,**patch_data},2))
-
-    def test_process_identity_includes_start_time(self):
-        with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/'123'
-            p.mkdir()
-            (p/'stat').write_text('123 (app) name) S '+'0 '*18+'500 1')
-            self.assertEqual(process_stamp(p),('123',500))
-            (p/'stat').write_text('123 (app) name) S '+'0 '*18+'501 1')
-            self.assertNotEqual(process_stamp(p),('123',500))

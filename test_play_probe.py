@@ -3,12 +3,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from types import SimpleNamespace as Obj
 import json
-import sys
 import tempfile
 import time
 import unittest
 
-import lab
 from play_probe import PlayProbe, gp_timer, gp_dist, gp_guest, gp_stations
 
 
@@ -21,7 +19,7 @@ class GameplayTests(unittest.TestCase):
                          ServerRequestMissionData=1,ClientValidateMissionData=1)
         self.probe=PlayProbe(self.file,Obj(start=time.monotonic(),guest_counts=self.events))
         self.probe.registered=True
-        self.pri=Obj(ExpLevel=51,bSaveGameLoaded=False,bIsSaving=False)
+        self.pri=Obj(ExpLevel=50,bSaveGameLoaded=False,bIsSaving=False)
         self.gri=Obj(StartGameState=2,StartGameTimer=90,PRIArray=[self.pri])
         self.timer=Mock(_func=Obj(_path_name=lambda:'WillowGame.WillowGameInfo:SetStartGameTimer',
                        FunctionFlags=0x20002,_properties=lambda:[Obj(Name='Value',PropertyFlags=128)]))
@@ -186,8 +184,3 @@ class GameplayTests(unittest.TestCase):
         self.probe.tracking=False
         for _ in range(2):self.probe.journal(self.world,self.pc,seed)
         track.assert_called_once_with(mission,False,self.pc)
-
-    def test_cli_must_specify_selection_and_guest(self):
-        for option in ([],['--campaign-guest'],['--join-flow=selection']):
-            with patch.object(sys,'argv',['lab.py','.','steam-travel','--play-probe',*option]):
-                with self.assertRaisesRegex(SystemExit,'Play probe'):lab.main()

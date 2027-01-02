@@ -20,7 +20,7 @@ def tick(wall, world, seconds, **fields):
 def step(event, leg, world, wall, seconds=None):
     row = dict(event=event, leg=leg, wall=wall, world=world)
     if seconds is not None:
-        row.update(verified=True, local=0, players=1, level=51, equipped=True,
+        row.update(verified=True, local=0, players=1, level=50, equipped=True,
                    seconds=seconds, stations=73, missions=287)
     return row
 

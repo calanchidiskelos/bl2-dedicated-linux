@@ -1,40 +1,43 @@
-# BL2 Dedicated Linux
+# Borderlands 2 · Server dedicato Windows
 
-Questa raccolta documenta le prove del dedicato per Borderlands 2 con un ospite, senza GPU fisica e senza personaggio host. Il laboratorio Ubuntu con Steam e Proton è stato chiuso. Lo sviluppo prosegue su Windows. Per riprendere il lavoro, consulta la [guida Windows](experiments/diagnosi50/WINDOWS.md) e parti dalla [prova su una sola mappa](experiments/diagnosi50/WINDOWS.md#prima-prova-su-una-sola-mappa).
+**Caustic Caverns è l’unica mappa giocabile.** Il profilo `caverns4` offre quattro posti per gli ospiti, senza un personaggio dell’host. Il processo di gioco gira in modalità dedicata. Il server blocca le richieste di viaggio verso altre mappe.
 
-**Risultati su Ubuntu** · Il caricamento del personaggio e il recupero dal menu funzionano con un ospite. Il ritorno automatico a The Dust si interrompe durante il trasferimento degli oggetti. Il profilo ordinario mantiene bloccati i viaggi al terminale. Le prove con più ospiti e l’accesso pubblico restano da verificare.
+**L’obiettivo è aprire il server online a tutti, senza LAN**, direttamente dal matchmaking ufficiale SHiFT. La registrazione pubblica del dedicato è ancora in sviluppo.
 
-[Passaggio a Windows](experiments/diagnosi50/WINDOWS.md) · [Ultima diagnosi](experiments/diagnosi50/README.md) · [Laboratorio Linux](docs/LABORATORIO.md) · [Rapporti delle prove](docs/rapporti/README.md)
+Oggi il collaudo usa **LAN → Trova partite** e un ponte di prova per Windows. Un ospite reale è entrato a Caustic Caverns con il proprio personaggio di livello 50 e l’inventario. Restano da verificare quattro giocatori simultanei, il rientro a caldo, le uscite di zona e la visibilità degli impatti. GeForce NOW non può usare il client locale del ponte.
 
-## Risultati con il secondo client Steam
+## Download
 
-Abbiamo provato il percorso The Dust → Sanctuary → The Dust con Gaige di livello 50, 287 missioni completate e 73 stazioni sbloccate. Il processo del server è rimasto attivo durante ciascun giro. Il recupero manuale richiede una nuova ricerca LAN dopo il ripristino della selezione.
-
-| Prove sulla VPS | Andata automatica | Ritorno automatico | Recuperi manuali riusciti |
-| --- | ---: | ---: | ---: |
-| [Primi quattro giri](experiments/round50/README.md) | 2/4 | 0/4 | 6/6 |
-| [Tre giri con diagnostica](experiments/diagnosi50/README.md) | 3/3 | 0/3 | 3/3 |
-
-Negli ultimi tre ritorni automatici manca la sequenza di datagrammi dal client che precede la conferma degli oggetti negli ingressi riusciti. Resta da identificare quale lato richieda per primo la chiusura del canale.
-
-## Da dove iniziare
-
-| Obiettivo | Percorso |
+| File | A chi serve |
 | --- | --- |
-| Preparare la VPS Windows | [Risorse, dipendenze e passaggi da adattare](experiments/diagnosi50/WINDOWS.md). Il programma di avvio in questo repository dipende da Linux. |
-| Verificare la configurazione Linux | [Ambiente, limiti e collegamento LAN](docs/LABORATORIO.md) |
-| Ripetere la prova a livello 50 | [Esportazione separata del dedicato e del client](experiments/diagnosi50/README.md#riprodurre-la-verifica-locale) |
-| Provare la campagna completa con il PC a livello 51 | [Stazioni, viaggi e recupero](docs/VIAGGI.md) |
-| Studiare mondo, ospite, diario e combattimento | [Prove su Interlude](docs/INTERLUDE.md) |
-| Consultare i tentativi precedenti | [Primi avvii, LAN e compatibilità DLC](docs/ORIGINI.md) |
+| [Server Windows · Caustic Caverns (ZIP)](https://github.com/calanchidiskelos/bl2-dedicated-linux/raw/refs/heads/main/downloads/BL2-Server-Windows-Caustic-Caverns.zip) | Al gestore del server fisico. Include sorgenti, guida, controlli, ponte e riferimento di campagna. |
+| [Client di prova per Windows (ZIP)](https://github.com/calanchidiskelos/bl2-dedicated-linux/raw/refs/heads/main/downloads/BL2-Community-Windows.zip) | Ai giocatori su PC per le prove concordate con il gestore del ponte LAN. |
+| [Save0003.sav](https://github.com/calanchidiskelos/bl2-dedicated-linux/raw/refs/heads/main/input/Save0003.sav) | Già incluso nello ZIP del server in `input`. Serve solo per inizializzare il mondo. |
+| [SHA-256 dei download](https://github.com/calanchidiskelos/bl2-dedicated-linux/blob/main/downloads/SHA256SUMS.txt) | Per verificare gli archivi e il riferimento prima dell’uso. |
 
-## Test locali
+### Trasferimento su un nuovo server dedicato
 
-Dalla radice del repository su Linux con Python 3.12, questi comandi controllano il profilo di base senza avviare Steam o BL2.
+1. Scaricare lo ZIP del server. In PowerShell, dalla cartella del download, confrontare il risultato di `Get-FileHash .\BL2-Server-Windows-Caustic-Caverns.zip -Algorithm SHA256` con il valore pubblicato.
+2. Seguire la [guida Windows per il server fisico e la VM](experiments/windows/README.md). Il collaudo usa Hyper-V e Windows Server 2025 con Esperienza desktop. Estrarre il pacchetto in una cartella nuova nella VM, per esempio `C:\BL2`.
+3. Installare separatamente Steam, una copia autorizzata di Borderlands 2, Python 3.12 x64 e le librerie Visual C++ x86. Procurarsi l’archivio originale di Willow2 SDK v3.8 indicato nella guida. Usare un account di prova e mantenere la rete isolata durante il primo avvio.
+4. Verificare il profilo `caverns4`, poi avviare il server e controllare che tutti e quattro i posti siano liberi. Per una prova con un giocatore seguire la [guida del ponte LAN](experiments/windows/COMMUNITY.md).
 
-```bash
-python3 -B -m unittest discover -q
-python3 -B -I lab.py --help
+**Tenere `input\Save0003.sav` fuori da `SaveData`.** Il file contiene solo i dati che il server legge per ricostruire il mondo, con 287 missioni e 73 stazioni. È privo di personaggio giocabile, inventario e identificativi personali. Non serve ai giocatori. Il pacchetto non contiene file del gioco, credenziali, profili Steam, immagini della VM o chiavi private.
+
+## Sviluppo e verifiche
+
+- [Compatibilità DLC, caricamento del personaggio e spari](experiments/windows/NOTE-TECNICHE.md)
+- [Stato delle prove online con Spark e SHiFT](experiments/windows/SPARK.md)
+
+Per eseguire i test da PowerShell nella cartella estratta servono Python 3.12 e Windows PowerShell. La prova TLS con certificato temporaneo richiede anche il modulo Python `cryptography`. I test usano dati di prova e connessioni locali, senza avviare Steam o il gioco.
+
+```powershell
+python -B -X utf8 -m unittest discover -s experiments/windows -p 'test_*.py' -q
+python -I -B -X utf8 experiments/windows/portable_tests.py
 ```
 
-Per le prove reali servono un’installazione del gioco, una sessione Steam autorizzata e una copia privata del salvataggio di prova. Conservare una copia di sicurezza separata. Il repository contiene soltanto sorgenti, modelli, test e documentazione. Salvataggi, account, log e ambienti di esecuzione restano fuori da Git.
+I moduli del dedicato sono già integrati. L’esportazione controlla i sorgenti con SHA-256 prima di comporre il server. Le prove storiche su altre mappe sono conservate per la diagnosi. Non fanno parte della partita offerta agli ospiti.
+
+Per ricreare i due ZIP e i valori SHA-256 in una cartella nuova usare `python -I -B experiments/windows/package_windows.py pacchetti`. Il generatore accetta solo il riferimento di campagna distribuito e la lista esplicita di file del progetto.
+
+Progetto sperimentale indipendente per Windows. Ogni partecipante deve avere una copia compatibile del gioco. Restano attivi i controlli originali sulle licenze e sui DLC.

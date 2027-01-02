@@ -139,7 +139,7 @@ def _normal_single(row):
 
 
 def normal_ready(rows, udp_seconds, beacon_seconds):
-    """Only the live tail can admit a peer. Wine and Linux share the epoch clock."""
+    """Only the live tail can admit a peer. Compare samples from the same clock."""
     if (not isinstance(rows, (list, tuple)) or len(rows) < 2
             or not _normal_number(udp_seconds) or udp_seconds < 10
             or not _normal_number(beacon_seconds) or beacon_seconds < 3):

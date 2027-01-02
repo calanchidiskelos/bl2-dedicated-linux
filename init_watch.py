@@ -285,7 +285,7 @@ class InitWatch:
                     row={role+'_event':name} if first else {}
                     if transfer:
                         self.transfer_seen.add(name)
-                        row.update(save_first=name,admission=self.admission,
+                        row.update(save_first=name,admission=self.admission,hook_wall=round(time.monotonic(),6),system_ns=time.time_ns(),
                                    since_prelogin=round(time.monotonic()-self.prelogin_at,4))
                     self.log(**row)
                 # Count only actual Boolean returns. Never invoke the check ourselves.

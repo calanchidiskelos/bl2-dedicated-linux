@@ -7,7 +7,6 @@ import tempfile
 import unittest
 
 import guest_travel as gt
-import lab
 from steam_session import terminal_ready,transition_count,reconnect_gate,reconnect_log_gate,retained_announcement
 
 
@@ -35,21 +34,6 @@ class TerminalTests(unittest.TestCase):
     def request(self):
         result=self.rpc(self.pc,Obj(StationDefinition=self.station),None,None)
         self.assertIs(result,self.block)
-
-    def test_explicit_trial_only(self):
-        with patch('sys.argv',['lab','.', 'steam-travel','--empty-lan-check','--campaign-guest']):
-            with self.assertRaisesRegex(SystemExit,'empty reconnect route'):lab.main()
-        with patch('sys.argv',['lab','.', 'steam-travel','--cleanup-before-rejoin']):
-            with self.assertRaisesRegex(SystemExit,'requires --terminal-reconnect'):lab.main()
-        for args in ([],['--guest-travel','--loader-transition']):
-            with patch('sys.argv',['lab','.', 'steam-travel','--terminal-reconnect']+args):
-                with self.assertRaisesRegex(SystemExit,'automatic return'):lab.main()
-        with patch('sys.argv',['lab','.', 'steam-travel','--loader-transition']):
-            with self.assertRaisesRegex(SystemExit,'requires --guest-travel'):lab.main()
-        for args in ([],['--campaign-guest'],['--route-check','--campaign-guest','--completed-world'],
-                     ['--completed-world','--route-check','--guest'],['--completed-world','--listing-only']):
-            with self.subTest(args=args),patch('sys.argv',['lab','.', 'steam-travel','--guest-travel']+args):
-                with self.assertRaisesRegex(SystemExit,'Travel needs'):lab.main()
 
     def test_no_session_without_confirmed_guards_and_both_stations(self):
         rows=[dict(event='registered',guards=6,world='interlude_p',seamless=True),
@@ -259,6 +243,33 @@ class TerminalTests(unittest.TestCase):
         self.t.seed.watch.guest_counts['ApplyPlayerSaveGameData']+=1
         self.assertEqual(self.t.prior_counts['ApplyPlayerSaveGameData'],1)
 
+    def test_delayed_reopen_only_for_first_arrival(self):
+        self.t.delay_reopen=True
+        self.t.phase='reopening'
+        self.t.restored=200
+        self.t.seed.watch=Obj(guest_counts={})
+        self.game.StartGameState=self.gri.StartGameState=2
+        with patch.object(gt,'lt_empty',return_value=True),patch.object(gt.time,'monotonic',side_effect=[215.99,216,204]):
+            self.t.reopen(self.w,None,'sanctuaryair_p')
+            self.assertEqual(self.t.phase,'reopening')
+            self.t.reopen(self.w,None,'sanctuaryair_p')
+            self.assertEqual(self.t.phase,'rejoining')
+            self.t.reloading=True
+            self.t.phase='reopening'
+            with patch.object(self.t,'check_reloaded') as check:
+                self.t.reopen(self.w,None,'sanctuaryair_p')
+                check.assert_called_once()
+
+    def test_delayed_reopen_validates_campaign_again(self):
+        self.t.delay_reopen=True
+        self.t.phase='reopening'
+        self.t.restored=0
+        self.game.StartGameState=self.gri.StartGameState=2
+        self.t.verify.return_value=False
+        with patch.object(gt,'lt_empty',return_value=True),patch.object(gt.time,'monotonic',return_value=16):
+            self.t.reopen(self.w,None,'sanctuaryair_p')
+        self.assertEqual(self.t.phase,'failed')
+
     def test_lost_campaign_blocks_reopening(self):
         self.t.phase='reopening'
         self.t.restored=0
@@ -312,7 +323,7 @@ class TerminalTests(unittest.TestCase):
         trial=self.t
         trial.shortened=False
         trial.round_trip=True
-        pri=Obj(ExpLevel=51,Owner=self.pc)
+        pri=Obj(ExpLevel=50,Owner=self.pc)
         self.game.CharacterSelectQuickStartTimeInSeconds=5
         self.game.SetStartGameTimer=Mock()
         def check(wall,seconds,player=pri):
@@ -340,7 +351,7 @@ class TerminalTests(unittest.TestCase):
         self.game.CharacterSelectQuickStartTimeInSeconds=5
         self.game.SetStartGameTimer=Mock()
         with patch.object(gt,'gp_timer',return_value=True):
-            self.t.selection(self.w,'sanctuaryair_p',Obj(ExpLevel=51,Owner=self.pc),{})
+            self.t.selection(self.w,'sanctuaryair_p',Obj(ExpLevel=50,Owner=self.pc),{})
         self.game.SetStartGameTimer.assert_called_once_with(5)
 
     def test_round_trip_empty_and_connected(self):
@@ -467,8 +478,8 @@ class TerminalTests(unittest.TestCase):
         self.w._path_name=lambda:'Interlude_P.TheWorld'
         self.w.ForceGarbageCollection=Mock()
         self.gri.GetCurrPlaythrough=lambda:2
-        self.pc.Pawn=Obj(Weapon=object(),GetExpLevel=lambda:51)
-        self.gri.PRIArray[0].ExpLevel=51
+        self.pc.Pawn=Obj(Weapon=object(),GetExpLevel=lambda:50)
+        self.gri.PRIArray[0].ExpLevel=50
         self.gri.MissionTracker=Obj(GetActiveMission=lambda:None,bDataValidated=False,MissionList=[1]*287)
         def advance():
             self.game.StartGameState+=1
@@ -722,7 +733,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_test_character_only(self):
         character=dict(owner=True,possessed=True,loaded=True,inventory_manager=True,inventory_head=True,
-                       shield_capacity_positive=True,saving=False,mode=2,pri_level=51,level=51,save_level=51)
+                       shield_capacity_positive=True,saving=False,mode=2,pri_level=50,level=50,save_level=50)
         self.assertTrue(gt.gt_ready(character))
         for key in character:self.assertFalse(gt.gt_ready(dict(character,**{key:None})))
         self.assertFalse(gt.gt_ready(dict(character,level=1)))
@@ -756,7 +767,7 @@ class TerminalTests(unittest.TestCase):
         self.t.phase='travelling'
         self.t.layers_requested=False
         self.t.first=None
-        self.pc.Pawn=Obj(Weapon=object(),GetExpLevel=lambda:51)
+        self.pc.Pawn=Obj(Weapon=object(),GetExpLevel=lambda:50)
         def land():self.t.arrive(self.w,Obj(GamePlayers=[]),'sanctuaryair_p')
         with patch.object(gt,'lt_stations',return_value=True):
             land()
@@ -832,7 +843,7 @@ class TerminalTests(unittest.TestCase):
         self.pc.TradeManager=None
         self.pc.Pawn=Obj(Class=Obj(Name='WillowPlayerPawn'),InjuredState=False,GetHealth=lambda:2)
         character=dict(owner=True,possessed=True,loaded=True,inventory_manager=True,inventory_head=True,
-                       shield_capacity_positive=True,saving=False,mode=2,pri_level=51,level=51,save_level=51)
+                       shield_capacity_positive=True,saving=False,mode=2,pri_level=50,level=50,save_level=50)
         with patch.object(gt,'iw_remote_pri',return_value=pri),patch.object(gt,'iw_character',return_value=character):
             self.assertIs(self.t.guest(self.w,None),self.pc)
             for obj,name,bad in ((self.pc,'bReturningToMenu',True),(self.pc,'TradeManager',object()),
@@ -919,7 +930,7 @@ class DustRecoveryTests(unittest.TestCase):
         self.watch.admission+=1
         self.poll(1,'begin/Engine.GameInfo:PreLogin')
         self.pc=Obj(WorldInfo=self.w,Pawn=None,bReturningToMenu=False)
-        self.pri=Obj(Owner=self.pc,ExpLevel=51,bIsSaving=False,bSaveGameLoaded=False)
+        self.pri=Obj(Owner=self.pc,ExpLevel=50,bIsSaving=False,bSaveGameLoaded=False)
         self.pc.PlayerReplicationInfo=self.pri
         self.w.GRI.PRIArray=[self.pri]
         self.w.Game.NumPlayers=1
@@ -954,10 +965,10 @@ class DustRecoveryTests(unittest.TestCase):
         self.ready()
         self.assertEqual(self.rows[-1],dict(event='recovery_ready',leg=2,world='interlude_p',
             seconds=round(self.w.TimeSeconds,3),verified=True,local=0,players=0,missions=287,
-            stations=73,level=51,game_state=4,gri_state=4,lan=True,open_slots=1))
+            stations=73,level=50,game_state=4,gri_state=4,lan=True,open_slots=1))
         self.poll(70)
         self.login()
-        self.pc.Pawn=Obj(Weapon=object(),GetExpLevel=lambda:51)
+        self.pc.Pawn=Obj(Weapon=object(),GetExpLevel=lambda:50)
         self.t.guest=Mock(return_value=self.pc)
         self.poll(120)
         for name in gt.GT_TRANSFER:
@@ -1042,12 +1053,14 @@ class DustRecoveryTests(unittest.TestCase):
         self.login()
         self.w.Game.NumPlayers=0
         self.w.GRI.PRIArray=[]
-        self.poll(168)
+        self.poll(246)
+        self.assertEqual(self.t.phase,'rejoining')
+        self.poll(2)
         self.assertEqual(self.t.phase,'failed')
         self.assertFalse(self.t.recovery_used)
         self.prepare()
         self.ready()
-        self.poll(219)
+        self.poll(264)
         self.assertEqual(self.t.phase,'rejoining')
         self.poll(2)
         self.assertEqual(self.t.phase,'failed')

@@ -1,5 +1,7 @@
 """Two base-game terminals in a one-guest, private, complete campaign trial."""
 import json
+import os
+import re
 import time
 
 if 'lt_package' not in globals():
@@ -14,6 +16,17 @@ GT_STATIONS=('sanctuary','interlude')
 GT_REJOIN_WAIT=10
 GT_FIRST_MAP_WAIT=40
 GT_SOURCE_WAIT=6
+GT_EXTRA_EXIT=('NotifyClosedSaveGameChannel','NotifyReceivedSaveGameChannel',
+               'ClientDisconnect','ClientConnectionLost','ServerLeaveGame','ClientTravelFailed')
+
+
+def gt_rpc_target(value):
+    """UE3 declaration only. A server may also call a server RPC locally."""
+    if type(value) is not int:return 'unknown'
+    if not value & 0x40:return 'local'
+    return {0x00200000:'server',0x01000000:'client'}.get(value & 0x01200000,'unknown')
+
+
 GT_TRANSFER=('ServerItemSaveGameDataCompleted','ServerSetSaveGameData','ApplyPlayerSaveGameData',
              'ApplyInventorySaveGameData','ApplyWeaponSaveGameData')
 GT_PUBLISHED=('ClientPublishCachedSaveGameToPRI','ServerUpdatePRIWithSaveGame','ClientApplySaveGame')
@@ -38,7 +51,7 @@ def gt_ready(data):
     return (bool(data) and all(data.get(k) is True for k in ('owner','possessed','loaded',
             'inventory_manager','inventory_head','shield_capacity_positive'))
             and data.get('saving') is False and data.get('mode')==2
-            and all(data.get(k)==51 for k in ('pri_level','save_level','level')))
+            and all(data.get(k)==50 for k in ('pri_level','save_level','level')))
 
 
 def gt_station(sdk,gri,key):
@@ -119,6 +132,15 @@ class GuestTravel:
         if type(recover_dust) is not bool or (recover_dust and native_rejoin is not True):
             raise ValueError('Dust recovery requires a native one-guest rejoin')
         self.recover_dust=recover_dust
+        # The private VPS relay supports a single new search per failed leg.
+        # Keep the older, final-map-only recovery unchanged by default.
+        self.lab_resume=recover_dust and os.environ.get('BL2_LAB_RESUME')=='1'
+        self.selection_recovery=self.lab_resume and os.environ.get('BL2_SELECTION_RECOVERY')=='1'
+        self.delay_reopen=self.selection_recovery and os.environ.get('BL2_DELAY_REOPEN')=='1'
+        self.early_return=self.delay_reopen and os.environ.get('BL2_EARLY_RETURN')=='1'
+        self.reload_legs=set()
+        self.reloading=False
+        self.manual_legs=set()
         self.recovery=None
         self.recovery_used=False
         self.saw_pawn=False
@@ -190,24 +212,23 @@ class GuestTravel:
                   seamless=iw_scalar(iw_get(world.Game,'bUseSeamlessTravel')),
                   world='interlude_p',empty=self.loader.route,protected=self.protect,reconnect=self.reconnect,
                   round_trip=self.round_trip,lan_ip=self.lan_ip,source_cleanup=self.source_cleanup,
-                  purge_window=self.purge_window,native_rejoin=self.native_rejoin,recover_dust=self.recover_dust)
+                  purge_window=self.purge_window,native_rejoin=self.native_rejoin and not self.lab_resume,
+                  recover_dust=self.recover_dust,
+                  **({'early_return':True} if self.early_return else {}),
+                  **({'lab_resume':True,'selection_recovery':self.selection_recovery} if self.lab_resume else {}))
 
     def observe_transition(self,world,api):
         # Record phase and dispatch only. Never read a URL, actor list, save
         # payload, network address, identifier or player-supplied string.
         pc=self.sdk.find_class('WillowGame.WillowPlayerController').ClassDefaultObject
         if self.reconnect:
-            for owner,names in ((world.Game,('EndGame','RestartGame','ReturnToMainMenu',
+            for scope,owner,names in (('game',world.Game,('EndGame','RestartGame','ReturnToMainMenu',
                           'NotifyLogout','Logout','Kick','KickPlayer','EndOnlineGame','GameEnding')),
-                          (pc,('ClientWasKicked','ClientReturnToMainMenu','ServerDisconnect',
+                          ('controller',pc,('ClientWasKicked','ClientReturnToMainMenu','ServerDisconnect',
                           'ClientEndOnlineGame','ClientGameEnded','ClientCleanupOnlineSubsystem',
-                          'ServerQuitToMainMenu','PawnLeavingGame','Destroyed'))):
+                          'ServerQuitToMainMenu','PawnLeavingGame','Destroyed')+GT_EXTRA_EXIT)):
                 for name in names:
-                    try:
-                        path=iw_route(iw_func(owner,name))
-                        if not path or not path.endswith(':'+name):continue
-                        api.add_hook(path,api.Type.PRE,'bl2_transition.exit.'+path,self.exit_hook(name))
-                    except Exception:continue
+                    self.observe_exit(api,scope,owner,name)
         for owner,names in ((world.Game,('GetSeamlessTravelActorList','HandleSeamlessTravelPlayer',
                             'PostSeamlessTravel','ProcessClientTravel','ProcessServerTravel',
                             'SetSeamlessTravelViewTarget','GenericPlayerInitialization','RestartPlayer')),
@@ -222,15 +243,49 @@ class GuestTravel:
                         api.add_hook(path,kind,'bl2_transition.'+phase+'.'+path,self.phase_hook(path,phase))
                 except Exception:continue
 
-    def exit_hook(self,name):
+    def observe_exit(self,api,scope,owner,name):
+        # Optional observations must never stop travel. Only static engine
+        # declarations can enter the log, never a dynamic instance path.
+        info=dict(scope=scope,method=name,phase='pre',path=None,flags=None,
+                  declared_rpc='unknown',has_hook=False,status='lookup_failed')
+        try:
+            fn=iw_func(owner,name)
+            path=iw_route(fn)
+            if fn is not None and re.fullmatch(
+                    r'(?:Engine|WillowGame|GearboxFramework)\.(?:Willow|Gearbox)?'
+                    r'(?:Actor|Controller|PlayerController|GameInfo|CoopGameInfo):'+re.escape(name),path):
+                bits=iw_get(fn,'FunctionFlags')
+                if type(bits) is not int or not -(1<<31)<=bits<1<<32:bits=None
+                identity='bl2_transition.exit.'+path
+                info.update(path=path,flags=bits,declared_rpc=gt_rpc_target(bits),status='add_failed')
+                api.add_hook(path,api.Type.PRE,identity,self.exit_hook(name,info))
+                info.update(status='check_failed',has_hook=None)
+                ok=api.has_hook(path,api.Type.PRE,identity) is True
+                info.update(has_hook=ok,status='verified' if ok else 'unconfirmed')
+            else:
+                info['status']='unavailable' if not path else 'unexpected_path'
+        except Exception:pass
+        try:self.emit('closure_binding',**info)
+        except Exception:pass
+
+    def exit_hook(self,name,info):
         def watch(obj,args,ret,func):
-            # Report only the call name and time. No account data or reasons.
-            if not self.departed:return
+            # Observe only. In particular do not inspect RPC or return values.
             try:
+                stamp=time.monotonic()
                 w=obj.WorldInfo
-                if lt_package(w)==GT_MAPS[self.leg].lower():
-                    self.emit('leaving',method=name,seconds=round(w.TimeSeconds,3),
-                              returning=iw_scalar(iw_get(obj,'bReturningToMenu')))
+                package=lt_package(w)
+                if package not in ('interlude_p','sanctuaryair_p'):return
+                admission=iw_get(iw_get(self.seed,'watch'),'admission')
+                if type(admission) is not int or not 0<=admission<=5:admission=None
+                original=self.departed and package==GT_MAPS[self.leg].lower() and name not in GT_EXTRA_EXIT
+                if not original:
+                    key=('closure',admission,self.leg,package,name)
+                    if key in self.observed:return
+                    self.observed.add(key)
+                self.emit('leaving' if original else 'closure_call',world=package,
+                          hook_wall=round(stamp,6),admission=admission,seconds=round(w.TimeSeconds,3),
+                          returning=iw_scalar(iw_get(obj,'bReturningToMenu')),**info)
             except Exception:pass
         return watch
 
@@ -283,6 +338,8 @@ class GuestTravel:
 
     def poll(self,world,engine,event):
         if self.busy or self.phase=='failed':return
+        if self.reloading and event.endswith((':PreLogin',':PostLogin',':Logout')):
+            return self.stop('login_during_reload')
         if self.recovery is not None:
             self.recovery_event(world,engine,event)
             if self.phase=='failed':return
@@ -306,8 +363,8 @@ class GuestTravel:
 
     def lan_verified(self,world,stage):
         # Inspect the game's original session, without recreating it on arrival.
-        recovery=(self.recover_dust and self.recovery=='empty' and self.leg==2 and stage=='recovery'
-                  and lt_package(world)=='interlude_p')
+        recovery=(self.recover_dust and (self.recovery=='empty' or self.reloading) and (self.leg==2 or self.lab_resume)
+                  and stage=='recovery' and lt_package(world)==GT_MAPS[self.leg].lower())
         if not (((self.keep_lan and self.loader.route) or recovery)
                 and self.reconnect and world.Game.NumPlayers==0):return False
         info=iw_get(world.Game,'GameInterface') or world.Game.OnlineSub.GameInterface
@@ -363,7 +420,8 @@ class GuestTravel:
         pc=self.guest(world,engine)
         if pc is None or pc.Pawn.Weapon is None or not self.verify(world) or not self.layers_live(world,package):return
         self.stable=True
-        self.emit('stable',**row,stations=73,missions=287,verified=True,level=51,equipped=True)
+        if self.lab_resume:self.recovery=None
+        self.emit('stable',**row,stations=73,missions=287,verified=True,level=50,equipped=True)
         self.enable_return(world,package)
 
     def layers_live(self,world,package):
@@ -474,10 +532,25 @@ class GuestTravel:
         if self.phase=='preparing_departure':
             return self.finish_preparation(world,engine,package)
         if self.phase in ('travelling','settling','reopening','rejoining'):
-            limit=44 if self.reconnect and self.phase!='rejoining' else (185 if self.native_rejoin else 130)
-            if self.recovery_used and self.phase=='rejoining':limit=220
+            limit=44 if self.reconnect and self.phase!='rejoining' else (265 if self.native_rejoin else 130)
+            if self.recovery_used and self.phase=='rejoining':limit=300 if self.lab_resume else 265
             if time.monotonic()-self.since>limit:
                 return self.stop('arrival_timeout')
+            if self.reloading:
+                # The outgoing and incoming package names are identical. Do
+                # not touch the previous map while ServerTravel is pending.
+                if package!=GT_MAPS[self.leg].lower() or len(engine.GamePlayers) or world.Game.NumPlayers:
+                    return self.stop('reload_world')
+                delta=self.recovery_counts()
+                if self.seed.watch.admission!=self.reload_admission or delta is None or any(delta.values()):
+                    return self.stop('reload_activity')
+                if not self.fresh:
+                    if not 0<=world.TimeSeconds<self.old_time:return
+                    if not self.world_ok(world,engine):return
+                    if not lt_empty(world,engine,self.seed,package) or iw_start_pair(world)!=dict(game_state=0,gri_state=0):
+                        return self.stop('reload_not_fresh')
+                    self.fresh=True
+                    self.emit('selection_fresh',world=package,seconds=round(world.TimeSeconds,3),**iw_start_pair(world))
             if package==GT_MAPS[self.leg].lower():self.arrive(world,engine,package)
             return
         if package!=GT_MAPS[self.leg-1].lower() or self.phase=='armed':return
@@ -632,28 +705,36 @@ class GuestTravel:
         self.cleanup_requested=True
         world.ForceGarbageCollection(True)
         if self.purge_window:self.purge_requested_at=(time.monotonic(),world.TimeSeconds)
-        self.emit('cleanup_requested',world=package,seconds=round(world.TimeSeconds,3),
+        self.emit('selection_cleanup' if self.reloading else 'cleanup_requested',world=package,seconds=round(world.TimeSeconds,3),
                   players=0,local=0,purge_age=iw_scalar(iw_get(engine,'TimeSinceLastPendingKillPurge')))
 
     def reopen(self,world,engine,package):
         if package!=GT_MAPS[self.leg].lower() or not lt_empty(world,engine,self.seed,package):
             return self.stop('not_empty')
         if self.phase=='reopening':
-            if time.monotonic()-self.restored<4:return
+            # Keep the LAN closed for 12 additional seconds on automatic legs only.
+            bound=16 if self.delay_reopen and not self.reloading else 4
+            elapsed=time.monotonic()-self.restored
+            if elapsed<bound:return
             if iw_start_pair(world)!=dict(game_state=2,gri_state=2) or not self.verify(world):
                 return self.stop('selection_lost')
             if self.cleanup and not self.cleanup_requested:return self.stop('cleanup_missing')
             if not self.network_counts(world,'before_reopen'):return self.stop('driver_mismatch')
+            if self.reloading:return self.check_reloaded(world,engine,package)
             if self.keep_lan and not self.lan_verified(world,'reopen'):return self.stop('lan_on_arrival')
             self.phase='rejoining'
             self.prior_counts=dict(self.seed.watch.guest_counts)
-            if self.recover_dust and self.leg==2:
-                if (self.recovery_used or self.recovery is not None or not self.return_ready
-                        or self.started_legs!=2 or self.seed.watch.admission!=2):
+            if self.recover_dust and (self.leg==2 or self.lab_resume):
+                if self.lab_resume:
+                    self.saw_pawn=self.recovery_used=False
+                if (self.recovery_used or self.recovery is not None or self.leg in self.manual_legs
+                        or self.return_ready!=(self.leg==2) or self.started_legs!=self.leg
+                        or self.seed.watch.admission!=self.leg+len(self.manual_legs)):
                     return self.stop('recovery_order')
                 self.recovery='automatic_wait'
                 self.recovery_clock=world.TimeSeconds
             self.emit('reopen',world=package,players=0,local=0,verified=True,stations=73,missions=287,
+                      selection_wait=round(elapsed,3),
                       purge_age=iw_scalar(iw_get(engine,'TimeSinceLastPendingKillPurge')))
             if self.loader.route:self.phase='done'
             return
@@ -668,7 +749,7 @@ class GuestTravel:
             world.Game.UpdateStartGameState()
         self.phase='reopening'
         self.restored=time.monotonic()
-        self.emit('selection',**iw_start_pair(world))
+        self.emit('selection_reset' if self.reloading else 'selection',**iw_start_pair(world))
         if self.cleanup:self.prepare_empty(world,engine)
 
     def recovery_counts(self):
@@ -681,13 +762,15 @@ class GuestTravel:
     def recovery_event(self,world,engine,event):
         # sensor.py observes the outer PostLogin and both sides of Logout
         # even when ordinary timer samples are throttled. Keep no actor handles.
-        if (not self.recover_dust or self.leg!=2 or self.phase!='rejoining'
-                or lt_package(world)!='interlude_p' or not world.TimeSeconds>=self.recovery_clock
+        monitoring=self.lab_resume and self.phase=='done' and not self.stable
+        if (not self.recover_dust or (self.leg!=2 and not self.lab_resume)
+                or (self.phase!='rejoining' and not monitoring)
+                or lt_package(world)!=GT_MAPS[self.leg].lower() or not world.TimeSeconds>=self.recovery_clock
                 or event.endswith(':InitGame') or world.NetMode!=1 or len(engine.GamePlayers)
                 or world.Game.MaxPlayers!=1 or world.Game.NumPlayers not in (0,1)):
             return self.stop('recovery_world')
         self.recovery_clock=world.TimeSeconds
-        expected=4 if self.recovery_used else 3
+        expected=self.leg+1+len(self.manual_legs)
         stage='manual' if self.recovery_used else 'automatic'
         watch=self.seed.watch
         if event=='begin/Engine.GameInfo:PreLogin':
@@ -704,23 +787,33 @@ class GuestTravel:
             self.recovery=stage
             return
         if event=='begin/WillowGame.WillowCoopGameInfo:Logout':
-            if (self.recovery!='automatic' or self.recovery_used or self.first is not None
-                    or self.saw_pawn or watch.admission!=3 or time.monotonic()-self.since>185):
+            if (self.recovery!='automatic' or self.recovery_used or self.stable
+                    or watch.admission!=expected or (not monitoring and time.monotonic()-self.since>265)
+                    or (not self.lab_resume and (self.first is not None or self.saw_pawn))):
                 return self.stop('recovery_unexpected_logout')
             pri=iw_remote_pri(world,engine)
             delta=self.recovery_counts()
-            if (pri is None or pri.ExpLevel!=51 or pri.bSaveGameLoaded is not False
+            if (pri is None or pri.ExpLevel!=50
                     or pri.bIsSaving is not False or not pri.Owner or pri.Owner.WorldInfo!=world
-                    or pri.Owner.PlayerReplicationInfo!=pri or pri.Owner.Pawn is not None
+                    or pri.Owner.PlayerReplicationInfo!=pri
                     or pri.Owner.bReturningToMenu is not False
                     or delta is None or not all(delta[k]>0 for k in GT_PUBLISHED)
-                    or any(delta[k] for k in GT_PARTIAL)):
+                    or (not self.lab_resume and (pri.bSaveGameLoaded is not False
+                        or pri.Owner.Pawn is not None or any(delta[k] for k in GT_PARTIAL)))):
                 return self.stop('recovery_ineligible')
             self.recovery='logout'
             return
         if event=='WillowGame.WillowCoopGameInfo:Logout':
-            if self.recovery!='logout' or watch.admission!=3 or world.Game.NumPlayers:
+            if self.recovery!='logout' or watch.admission!=expected or world.Game.NumPlayers:
                 return self.stop('recovery_logout')
+            if self.lab_resume:
+                # Discard both partial and settled observations. Snapshot the
+                # counters after Logout; late save calls invalidate the retry.
+                self.prior_counts=dict(watch.guest_counts)
+                self.phase='rejoining'
+                self.saw_pawn=False
+                self.first=self.settled_at=self.settled_seconds=None
+                self.last_health=-100
             self.recovery='empty'
             self.logout_at=time.monotonic()
             self.empty_at=None
@@ -735,19 +828,22 @@ class GuestTravel:
         if reason!='second_readback':self.empty_at=None
         if self.recovery_reason!=reason:
             self.recovery_reason=reason
-            self.emit('recovery_wait',world='interlude_p',seconds=round(world.TimeSeconds,3),reason=reason)
+            self.emit('recovery_wait',world=GT_MAPS[self.leg].lower(),seconds=round(world.TimeSeconds,3),reason=reason)
 
     def recovery_empty(self,world,engine):
         # A player record and pending-kill controllers can outlive Logout.
         # Wait for normal engine cleanup, without issuing any game commands.
         now=time.monotonic()
         delta=self.recovery_counts()
-        if (now-self.logout_at>80 or world.Game.NumPlayers or self.seed.watch.admission!=3
+        package=GT_MAPS[self.leg].lower()
+        if (now-self.logout_at>80 or world.Game.NumPlayers
+                or self.seed.watch.admission!=self.leg+1+len(self.manual_legs)
                 or self.recovery_used or self.first is not None or self.saw_pawn
-                or delta is None or any(delta[k] for k in GT_PARTIAL)):
+                or delta is None or any(delta[k] for k in GT_PARTIAL)
+                or (self.lab_resume and any(delta.values()))):
             return self.stop('recovery_not_empty')
         if not self.world_ok(world,engine):return self.recovery_wait(world,'world')
-        if not lt_empty(world,engine,self.seed,'interlude_p'):
+        if not lt_empty(world,engine,self.seed,package):
             return self.recovery_wait(world,'empty_objects')
         if (iw_start_pair(world)!=dict(game_state=4,gri_state=4)
                 or iw_get(world,'bGameEnded') is True or iw_get(world.Game,'bWaitingToStartMatch') is True):
@@ -755,22 +851,77 @@ class GuestTravel:
         if (not self.seed.verified or world.GRI.MissionTracker.bDataValidated is not True
                 or int(world.GRI.GetCurrPlaythrough())!=2):
             return self.recovery_wait(world,'journal')
-        if not self.layers_live(world,'interlude_p'):return self.recovery_wait(world,'layers')
+        if not self.layers_live(world,package):return self.recovery_wait(world,'layers')
         if not self.lan_verified(world,'recovery'):return self.recovery_wait(world,'lan')
         if self.empty_at is None:
             self.empty_at=(now,world.TimeSeconds)
             return self.recovery_wait(world,'second_readback')
         if min(now-self.empty_at[0],world.TimeSeconds-self.empty_at[1])<2:return
         if not self.verify(world):return self.stop('recovery_campaign')
+        if self.selection_recovery:
+            return self.reload_selection(world,package)
+        self.allow_search(world,package)
+
+    def reload_selection(self,world,package):
+        # A completed match admits a blank pawn at 4/4. Use the same
+        # ordinary map load as travel, strictly once per empty destination.
+        if (self.leg in self.reload_legs or self.leg in self.manual_legs
+                or not self.round_trip or self.protect or self.leg!=self.started_legs
+                or not self.cleanup_requested or not self.reconnect or self.recovery!='empty'
+                or self.return_ready!=(self.leg==2) or self.stable
+                or package!=GT_MAPS[self.leg].lower() or world.TimeSeconds<=0):
+            return self.stop('invalid_reload')
+        self.reload_legs.add(self.leg)
+        self.reloading=True
+        self.reload_admission=self.seed.watch.admission
+        self.old_time=world.TimeSeconds
+        self.fresh=self.layers_requested=self.cleanup_requested=False
+        self.last_state=self.eligible_since=self.pending=self.empty_at=None
+        self.recovery=None
+        self.phase='travelling'
+        self.since=time.monotonic()
+        self.shortened=self.checked_fields=False
+        self.emit('selection_reload',world=package,seconds=round(world.TimeSeconds,3),players=0,local=0)
+        world.Game.bUseSeamlessTravel=False
+        if world.Game.bUseSeamlessTravel is not False:return self.stop('reload_unavailable')
+        world.ServerTravel(GT_MAPS[self.leg]+'?dedicated=true?bIsLanMatch=true?MaxPlayers=1',False,False)
+
+    def check_reloaded(self,world,engine,package):
+        if (not self.fresh or self.leg not in self.reload_legs or not self.cleanup_requested
+                or not self.layers_live(world,package) or world.GRI.MissionTracker.bDataValidated is not True
+                or int(world.GRI.GetCurrPlaythrough())!=2 or iw_get(world,'bGameEnded') is True):
+            return self.stop('reload_unverified')
+        if not self.lan_verified(world,'recovery'):
+            self.empty_at=None
+            return self.recovery_wait(world,'reload_lan')
+        now=time.monotonic()
+        if self.empty_at is None:
+            self.empty_at=(now,world.TimeSeconds)
+            self.emit('selection_restored',world=package,verified=True,**iw_start_pair(world))
+            return
+        if min(now-self.empty_at[0],world.TimeSeconds-self.empty_at[1])<2:return
+        self.reloading=False
+        self.phase='rejoining'
+        self.recovery_clock=world.TimeSeconds
+        self.allow_search(world,package)
+
+    def allow_search(self,world,package):
+        state=iw_start_pair(world)
+        value=2 if self.selection_recovery else 4
+        if state!=dict(game_state=value,gri_state=value):return self.stop('search_state')
+        self.manual_legs.add(self.leg)
         self.recovery_used=True
         self.recovery='manual_wait'
         self.prior_counts=dict(self.seed.watch.guest_counts)
         self.eligible_since=self.first=self.last_state=self.pending=None
         self.shortened=self.checked_fields=False
         self.since=time.monotonic()
-        self.emit('recovery_ready',world='interlude_p',seconds=round(world.TimeSeconds,3),
-                  verified=True,local=0,players=0,missions=287,stations=73,level=51,
-                  game_state=4,gri_state=4,lan=True,open_slots=1)
+        self.emit('manual_ready' if self.lab_resume else 'recovery_ready',
+                  world=package,seconds=round(world.TimeSeconds,3),
+                  verified=True,local=0,players=0,missions=287,stations=73,level=50,
+                  **state,lan=True,open_slots=1,
+                  **({'selection_verified':True} if self.selection_recovery else {}),
+                  **({'admission':self.seed.watch.admission+1} if self.lab_resume else {}))
 
     def describe(self,world,engine):
         state=dict(world=lt_package(world),players=world.Game.NumPlayers,local=len(engine.GamePlayers),
@@ -790,13 +941,15 @@ class GuestTravel:
         # Keep the engine countdown running. Only shorten it once, after
         # observing the remote selection and rechecking it on the new map.
         if self.shortened:return
-        if (pri is None or pri.ExpLevel!=51 or not pri.Owner or pri.Owner.WorldInfo!=world
+        if (pri is None or pri.ExpLevel!=50 or not pri.Owner or pri.Owner.WorldInfo!=world
                 or not gp_timer(world,pri.Owner,counts)):
             self.eligible_since=None
             return
         if self.round_trip:
             now=time.monotonic()
-            if self.native_rejoin:
+            # The VPS trial retains the longer observer window even though
+            # both automatic admissions use the verified stock quick start.
+            if self.native_rejoin and not self.lab_resume:
                 if self.eligible_since is None:
                     self.eligible_since=(now,world.TimeSeconds)
                     self.emit('native_countdown',world=package,seconds=round(world.TimeSeconds,3),
@@ -808,12 +961,18 @@ class GuestTravel:
                 return
             elapsed=now-self.eligible_since[0]
             simulated=world.TimeSeconds-self.eligible_since[1]
-            if min(elapsed,simulated)<GT_REJOIN_WAIT:return
+            # The return experiment moves only the second automatic admission
+            # forward. Keep an independent second check on both clocks.
+            early=(self.early_return and self.leg==2 and package=='interlude_p'
+                   and self.recovery=='automatic' and not self.recovery_used
+                   and not self.reloading and 2 not in self.manual_legs)
+            if min(elapsed,simulated)<(1 if early else GT_REJOIN_WAIT):return
         self.shortened=True
         world.Game.SetStartGameTimer(world.Game.CharacterSelectQuickStartTimeInSeconds)
         if self.round_trip:
             self.emit('quick_start',world=package,seconds=round(world.TimeSeconds,3),
                       waited=round(elapsed,3),simulated=round(simulated,3),
+                      **({'minimum':1} if early else {}),
                       timer=iw_scalar(iw_get(world.Game,'StartGameTimer')))
 
     def arrive(self,world,engine,package):
@@ -838,7 +997,7 @@ class GuestTravel:
         if len(requested)!=6 or any(x.LoadedLevel is None or x.bIsVisible is not True for x in requested):return
         if self.phase=='travelling':
             mode=int(gri.GetCurrPlaythrough())
-            self.emit('arrival',world=package,mode=mode,inherited=bool(tracker.bDataValidated))
+            self.emit('reload_arrival' if self.reloading else 'arrival',world=package,mode=mode,inherited=bool(tracker.bDataValidated))
             if self.reconnect and not lt_empty(world,engine,self.seed,package):return self.stop('early_join')
             if tracker.bDataValidated is False:
                 if mode not in (0,2) or tracker.GetActiveMission() is not None:return self.stop('foreign_journal')
@@ -850,7 +1009,7 @@ class GuestTravel:
             if not lt_stations(gri,self.loader.stations,lambda **kw:None,True,self.sdk,True):
                 return self.stop('arrival_stations')
             self.phase='settling'
-            self.emit('restored',world=package)
+            self.emit('reload_campaign' if self.reloading else 'restored',world=package)
             if self.reconnect:self.reopen(world,engine,package)
             return
         if self.phase=='reopening':return self.reopen(world,engine,package)
@@ -858,12 +1017,13 @@ class GuestTravel:
             if self.recovery is not None and self.recovery not in ('manual','automatic'):return
             pri=iw_remote_pri(world,engine)
             counts={k:v-self.prior_counts.get(k,0) for k,v in self.seed.watch.guest_counts.items()}
-            self.selection(world,package,pri,counts)
+            if self.selection_recovery or not (self.lab_resume and self.recovery_used):
+                self.selection(world,package,pri,counts)
             if pri is None:return
             required=GT_TRANSFER if self.round_trip else GT_TRANSFER[2:]
             if self.recovery_used:
                 required+=GT_PUBLISHED
-                if self.seed.watch.admission!=4 or self.recovery_counts() is None:
+                if self.seed.watch.admission!=self.leg+1+len(self.manual_legs) or self.recovery_counts() is None:
                     return self.stop('recovery_counts')
             if not all(counts.get(k,0)>0 for k in required):return
         if self.first is not None and time.monotonic()-self.first<4:return
@@ -880,7 +1040,7 @@ class GuestTravel:
         if probe is not None:
             probe.last=-100
             probe.ended=False
-        self.recovery=None
+        if not self.lab_resume:self.recovery=None
         if self.leg==2 or self.reconnect:self.phase='done'
         else:
             self.leg+=1

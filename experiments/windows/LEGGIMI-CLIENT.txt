@@ -1,0 +1,24 @@
+Borderlands 2 per Windows — Prova LAN di Caustic Caverns
+
+Usa questo client solo per un test concordato con chi gestisce il ponte.
+Il server pubblico senza LAN è ancora in sviluppo.
+
+1. Sul PC Windows con il gioco installato estrai entrambi i file in una nuova
+   cartella. Per il test usa una copia di prova del personaggio. Conserva un
+   backup dei salvataggi.
+2. Avvia il gioco da Steam, attendi il menu e scegli il personaggio.
+3. Apri Windows PowerShell 5.1 nella cartella del client. Con il nome DNS
+   confermato dal gestore al posto di bl2.example.org esegui
+
+   .\BL2-Community.ps1 -Server bl2.example.org
+
+4. Al messaggio «Canale pronto» scegli LAN → Trova partite e seleziona
+   Caustic Caverns. Lascia PowerShell aperto. Esci dal gioco prima di
+   interrompere il ponte con Ctrl+C.
+
+Il client verifica il certificato del server. Non chiede le credenziali di
+Steam. Non copiare il riferimento Save0003.sav del server tra i personaggi.
+Con GeForce NOW lo script non può girare sul computer remoto del gioco.
+
+Guida e limiti del collaudo
+https://github.com/calanchidiskelos/bl2-dedicated-linux/blob/main/experiments/windows/COMMUNITY.md

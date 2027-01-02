@@ -236,7 +236,7 @@ class ReconnectEvidence(unittest.TestCase):
         rows, worlds = self.roundtrip()
         rows.insert(-5,step('arrival',2,DUST,114))
         rows[-4:] = [dict(step('recovery_ready',2,DUST,126),seconds=13,verified=True,
-                          local=0,players=0,missions=287,stations=73,level=51,lan=True,
+                          local=0,players=0,missions=287,stations=73,level=50,lan=True,
                           open_slots=1,game_state=4,gri_state=4),
                      step('confirmed',2,DUST,134,21),step('confirmed',2,DUST,138,25),
                      step('settled',2,DUST,138.01),step('stable',2,DUST,214,101)]
@@ -253,7 +253,7 @@ class ReconnectEvidence(unittest.TestCase):
             startup.append(dict(guest_boundary='prelogin',players=0,t=i*10,
                                 observed_events={k:i for k in _SAVE_EVENTS}))
         failed = {k:3 if k in _SAVE_EVENTS[:3] else 2 for k in _SAVE_EVENTS}
-        startup += [dict(before_logout=dict(loaded=False,saving=False,pri_level=51),t=29,observed_events=failed),
+        startup += [dict(before_logout=dict(loaded=False,saving=False,pri_level=50),t=29,observed_events=failed),
                     dict(guest_boundary='after_logout',t=29.1,players=0,observed_events=failed),
                     dict(guest_boundary='prelogin',players=0,t=30,observed_events=failed.copy()),
                     dict(before_logout={},t=80,observed_events={k:v+1 for k,v in failed.items()})]
@@ -304,7 +304,7 @@ class ReconnectEvidence(unittest.TestCase):
 
     def test_manual_recovery_disallows_partial_streams_and_false_automatic_success(self):
         rows, worlds, startup = self.recovery_fixture()
-        for state in ({}, dict(loaded=True,saving=False,pri_level=51), dict(loaded=False,saving=True,pri_level=51),
+        for state in ({}, dict(loaded=True,saving=False,pri_level=50), dict(loaded=False,saving=True,pri_level=50),
                       dict(loaded=False,saving=False,pri_level=1)):
             self.assertFalse(recovered_dust(rows,worlds,startup[:-4]+[dict(startup[-4],before_logout=state)]+startup[-3:]))
         for field in ('ServerSetWeaponSaveGameData','ServerSkillSaveGameDataCompleted'):
@@ -478,6 +478,45 @@ class ReconnectEvidence(unittest.TestCase):
                     [reopen, retry, dict(event='failed', leg=1), quick],
                     [dict(reopen, verified=False), retry, quick]):
             self.assertFalse(_selection_wait(bad, 1)['verified'])
+
+    def test_one_second_return_requires_exact_opt_in_and_two_clocks(self):
+        config = dict(event='registered', leg=1, early_return=True, lab_resume=True,
+                      selection_recovery=True, round_trip=True, empty=False)
+        opened = dict(self.travel[3], leg=2, world=DUST)
+        ready = dict(step('selection_ready', 2, DUST, 22), seconds=9)
+        quick = dict(step('quick_start', 2, DUST, 23), seconds=10, minimum=1,
+                     timer=5, waited=1, simulated=1)
+        rows = [config, opened, ready, quick]
+        def verify(log):
+            return _selection_wait(log, 2)['verified']
+        self.assertTrue(verify(rows))
+        self.assertTrue(verify(rows + [step('leaving', 2, DUST, 25)]))
+        for field in ('early_return', 'lab_resume', 'selection_recovery', 'round_trip', 'empty'):
+            for value in (None, not config[field], int(config[field])):
+                self.assertFalse(verify([dict(config, **{field:value}), *rows[1:]]))
+        self.assertFalse(verify(rows[1:]))
+        self.assertFalse(verify([config, *rows]))
+        self.assertFalse(verify(rows[1:] + [config]))
+        for value in (None, True, 1.0, '1', 0, 10):
+            self.assertFalse(verify(rows[:-1] + [dict(quick, minimum=value)]))
+        standard = quick.copy()
+        del standard['minimum']
+        self.assertFalse(verify(rows[:-1] + [standard]))
+        for change in (dict(wall=22.999), dict(seconds=9.999), dict(waited=.999),
+                       dict(simulated=.999), dict(timer=4), dict(wall=23.1),
+                       dict(seconds=10.01), dict(world=AIR)):
+            self.assertFalse(verify(rows[:-1] + [dict(quick, **change)]))
+        first = [config] + [dict(r, leg=1, world=AIR) for r in rows[1:]]
+        self.assertFalse(_selection_wait(first, 1)['verified'])
+        for event in ('leaving', 'recovery_ready', 'selection_reload', 'selection_fresh',
+                      'selection_restored', 'manual_ready'):
+            marker = step(event, 2, DUST, 20)
+            self.assertFalse(verify([config, opened, marker, ready, quick]))
+            self.assertTrue(verify([config, opened, dict(marker, leg=1), ready, quick]))
+        # A regular manual selection still uses the original ten seconds.
+        manual = [config, opened, step('manual_ready', 2, DUST, 20), ready]
+        self.assertFalse(verify(manual + [standard]))
+        self.assertTrue(verify(manual + [dict(standard, waited=10, simulated=10, wall=32, seconds=19)]))
 
     def test_roundtrip_reports_partial_without_reusing_first_stable(self):
         rows, worlds = self.roundtrip()

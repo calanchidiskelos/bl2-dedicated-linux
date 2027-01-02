@@ -7,7 +7,6 @@ from types import SimpleNamespace as Obj
 from unittest.mock import patch,Mock
 
 from compare_init import InitCompare,ci_interlude
-import lab
 
 
 class CompareInitTests(unittest.TestCase):
@@ -110,12 +109,6 @@ class CompareInitTests(unittest.TestCase):
         init(obj,None,True,None)
         obs(obj,args,None,None)
         self.assertEqual(self.probe.observers,{'roland_before':1,'roland_after':1})
-
-    def test_cli_rejects_replayed_journal_and_incomplete_isolation(self):
-        for flags in ([],['--private-audio'],['--listen-guest'],
-                      ['--private-audio','--early-journal','--mission-track','--resume-journal','trial-abcdefgh']):
-            with patch('sys.argv',['lab.py','.','steam-travel','--compare-init',*flags]):
-                with self.assertRaisesRegex(SystemExit,'Compare the original campaign'):lab.main()
 
     def test_failed_probe_does_not_hide_other_measurements(self):
         self.probe.ai.sample.side_effect=ValueError('not logged')

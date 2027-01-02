@@ -32,8 +32,15 @@ class DlcTraceTests(unittest.TestCase):
             self.assertFalse(probe.travel_ready(world,engine))
             self.assertIsNone(probe.complete_at)
             manager.RejectedContent=[]
-            with patch('dlc_trace.time.monotonic',side_effect=[12,19,19]):
+            with patch('dlc_trace.time.monotonic',return_value=12) as clock:
+                for flag in ('bDlcEnumOutstanding','bDlcOfferEnumOutstanding'):
+                    with patch.object(manager,flag,True):
+                        self.assertFalse(probe.travel_ready(world,engine))
+                        self.assertIsNone(probe.complete_at)
                 self.assertFalse(probe.travel_ready(world,engine))
+                clock.return_value=17.999
+                self.assertFalse(probe.travel_ready(world,engine))
+                clock.return_value=18
                 self.assertTrue(probe.travel_ready(world,engine))
             manager.RefreshDLC.assert_called_once_with(True,False)
 
@@ -69,33 +76,6 @@ class DlcTraceTests(unittest.TestCase):
         probe=DlcTrace.__new__(DlcTrace)
         probe.before=False
         self.assertTrue(probe.travel_ready(None,None))
-
-    def test_require_menu_isolation_for_controls(self):
-        from menu_view import MenuView
-        for mode,display in [('0',':71'),('1',':192'),('1',':0')]:
-            with patch.dict('os.environ',{'BL2_LAB_MENU':mode,'DISPLAY':display}):
-                with self.assertRaises(RuntimeError):
-                    MenuView()
-
-    def test_reject_other_windows_or_stale_snapshot(self):
-        from menu_view import MenuView
-        with tempfile.TemporaryDirectory() as tmp:
-            view=MenuView.__new__(MenuView)
-            view.root=Path(tmp)
-            view.last=None
-            view.actions=0
-            view.xdo=Mock(side_effect=['6','Other application'])
-            self.assertIsNone(view.game())
-            view.xdo=Mock()
-            view.game=Mock(return_value='7')
-            for command in ('enter','escape','tab','invalid'):
-                (view.root/'next').write_text(command)
-                view.check(Mock())
-            view.xdo.assert_not_called()
-            view.last='9'
-            (view.root/'next').write_text('enter')
-            view.check(Mock())
-            view.xdo.assert_not_called()
 
     def test_only_known_folder_labels(self):
         self.assertEqual(dlc_label('X:/private/folder/ASTER/Compat/Content'),'Aster/compat')
@@ -148,12 +128,3 @@ class DlcTraceTests(unittest.TestCase):
             rows=list(map(json.loads,data.splitlines()))
             self.assertEqual([x['level'] for x in rows if x.get('world')=='loader'],
                              [None,'interlude_p',None])
-
-    def test_menu_arguments_are_independent(self):
-        import runpy
-        path=Path(__file__).with_name('options.py')
-        args=['proton','/game/Launcher.exe','-BL2LabMenu','-NoLauncher','-some-old-flag']
-        with patch.dict('os.environ',{'SteamAppId':'49520'}),patch('sys.argv',args):
-            result=runpy.run_path(str(path))
-        self.assertTrue(result['user_settings'])
-        self.assertEqual(args[2:],['-NoLauncher','-log','-forcelogflush','-NoStartupMovies','-Windowed','-ResX=640','-ResY=360'])

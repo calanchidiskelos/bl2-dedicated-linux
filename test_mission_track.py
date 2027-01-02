@@ -1,5 +1,4 @@
 import json
-import sys
 import tempfile
 import time
 import unittest
@@ -7,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import patch, Mock
 
-import lab
 import steam_session
 from mission_track import MissionTrack, mission_changes
 from play_probe import PlayProbe
@@ -60,13 +58,8 @@ class MissionTests(unittest.TestCase):
             for key in ('field','getter'):
                 with patch.dict(rows[-1]['retained'],{key:value}):self.assertFalse(ready(rows))
 
-    def test_requires_projected_campaign(self):
-        for opts in ([],['--campaign-guest','--join-flow=selection'],['--join-flow=observe']):
-            with patch.object(sys,'argv',['lab.py','.','steam-travel','--mission-track',*opts]):
-                with self.assertRaisesRegex(SystemExit,'Mission tracking requires'):lab.main()
-
     def set_player(self):
-        pri=Obj(ExpLevel=51,bSaveGameLoaded=True)
+        pri=Obj(ExpLevel=50,bSaveGameLoaded=True)
         gri=Obj(MissionTracker=self.tracker,PRIArray=[pri],StartGameState=4,GetCurrPlaythrough=lambda:2)
         game=Obj(StartGameState=4,GameReplicationInfo=gri,Class=Obj(Name='WillowCoopGameInfo'),
                  NumPlayers=1,MaxPlayers=1)
@@ -116,7 +109,7 @@ class MissionTests(unittest.TestCase):
         for obj,key,value in ((self.engine,'GamePlayers',[1]),(self.track,'bound',False),
               (self.track,'ended',True),(world,'NetMode',2),(pc,'Pawn',None),(pc.Pawn,'bDeleteMe',True),
               (world.Game,'StartGameState',2),(world.GRI,'StartGameState',3),(world.Game,'MaxPlayers',2),
-              (pc.PlayerReplicationInfo,'ExpLevel',50),(pc.PlayerReplicationInfo,'bSaveGameLoaded',False),
+              (pc.PlayerReplicationInfo,'ExpLevel',51),(pc.PlayerReplicationInfo,'bSaveGameLoaded',False),
               (self.watch,'guest_counts',{}),(world,'PreparingLevelNames',['Other'])):
             with patch.object(obj,key,value):self.choose(self.defs[2])
         self.track.request(Obj(WorldInfo=world),Obj(Mission=self.defs[2]),None,None)
@@ -216,7 +209,7 @@ class CompletedJournalTests(unittest.TestCase):
         self.assertFalse(self.track.bind())
         self.world.Game.StartGameState=self.world.GRI.StartGameState=4
         self.world.Game.NumPlayers=1
-        pri=Obj(ExpLevel=51,bSaveGameLoaded=True)
+        pri=Obj(ExpLevel=50,bSaveGameLoaded=True)
         pc=Obj(WorldInfo=self.world,PlayerReplicationInfo=pri,bDeleteMe=False,
                Class=Obj(Name='WillowPlayerController'))
         self.world.GRI.PRIArray=[pri]

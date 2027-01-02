@@ -33,7 +33,7 @@ def _window(travel, leg=1):
                     or not _counts(row, local=0, players=players, missions=287, stations=73)):
                 return None
         if event == 'confirmed' and (not _time(row.get('seconds'))
-                or row.get('equipped') is not True or not _counts(row, level=51)):
+                or row.get('equipped') is not True or not _counts(row, level=50)):
             return None
         events.append(row)
     if len(events) != len(_ORDER):
@@ -142,7 +142,7 @@ def sustained(travel, worlds, seconds=75, *, leg=1):
     anchor, stable = travel[start], travel[markers[0]]
     if (stable.get('world') != target or stable.get('verified') is not True
             or stable.get('equipped') is not True
-            or not _counts(stable, leg=leg, local=0, players=1, level=51, missions=287, stations=73)
+            or not _counts(stable, leg=leg, local=0, players=1, level=50, missions=287, stations=73)
             or not _time(stable.get('seconds')) or not _time(stable.get('wall'))):
         return False
     # Both logs have millisecond resolution. Avoid a rounding error at the boundary.
@@ -363,7 +363,18 @@ def _selection_wait(travel, leg):
     for key in ('waited', 'simulated', 'timer'):
         if _time(quick.get(key)):
             result[key] = quick[key]
-    if (result['timer'] != 5 or any(result[k] is None or result[k] < 10
+    minimum = 10
+    if 'minimum' in quick:
+        # A manual search can reuse a leg number, but not the shorter wait.
+        config = [r for r in travel if r.get('event') == 'registered']
+        flags = ('early_return', 'lab_resume', 'selection_recovery', 'round_trip')
+        if (leg != 2 or not _counts(quick, minimum=1) or len(config) != 1
+                or config[0].get('empty') is not False or 'error' in config[0]
+                or any(config[0].get(k) is not True for k in flags)
+                or config[0] not in travel[:travel.index(quick)]):
+            return result
+        minimum = 1
+    if (result['timer'] != 5 or any(result[k] is None or result[k] < minimum
                                      for k in ('waited', 'simulated'))):
         return result
     reopen = ready = None
@@ -377,6 +388,10 @@ def _selection_wait(travel, leg):
                 return result
             last_wall = wall
         if event not in ('reopen', 'selection_ready', 'quick_start'):
+            if (minimum == 1 and not started and event in (
+                    'leaving', 'recovery_wait', 'recovery_ready', 'manual_ready',
+                    'selection_reload', 'selection_fresh', 'selection_restored')):
+                return result
             if not started and (
                     event in ('confirmed', 'settled', 'stable', 'failed', 'error') or 'error' in row):
                 return result
@@ -402,7 +417,7 @@ def _selection_wait(travel, leg):
         # written after the timer call, whereas waited is measured before it.
         elapsed = round(wall - ready['wall'], 3)
         simulated = round(game - ready['seconds'], 3)
-        if (min(elapsed, simulated) < 10 or abs(elapsed - quick['waited']) > 0.05
+        if (min(elapsed, simulated) < minimum or abs(elapsed - quick['waited']) > 0.05
                 or round(abs(simulated - quick['simulated']), 6) > 0.001):
             return result
         started = True
@@ -536,7 +551,7 @@ def recovered_dust(travel, worlds, startup):
     incomplete = next(r for r in startup if 'before_logout' in r)
     state = incomplete['before_logout']
     if (state.get('loaded') is not False or state.get('saving') is not False
-            or not _counts(state, pri_level=51)):
+            or not _counts(state, pri_level=50)):
         return False
     for key in ('ServerSetItemSaveGameData', 'ServerSetWeaponSaveGameData', 'ServerSetInventorySlotSaveGameData',
                 'ServerSkillSaveGameDataCompleted', 'ApplyMissionSaveGameData', 'FinishSaveGameLoad'):
@@ -551,7 +566,7 @@ def recovered_dust(travel, worlds, startup):
     ready = markers[0]
     dust = _ROUTE[-1]
     if (not _counts(ready, leg=2, players=0, local=0, missions=287, stations=73,
-                    level=51, open_slots=1, game_state=4, gri_state=4) or ready.get('lan') is not True
+                    level=50, open_slots=1, game_state=4, gri_state=4) or ready.get('lan') is not True
             or ready.get('verified') is not True or ready.get('world') != dust
             or not _time(ready.get('wall')) or not _time(ready.get('seconds'))):
         return False

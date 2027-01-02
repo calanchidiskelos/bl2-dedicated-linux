@@ -130,7 +130,7 @@ def guest_legs(rows, worlds, transition='exampleentry'):
         else:
             seconds = row.get('seconds')
             if (row.get('verified') is not True or row.get('equipped') is not True
-                    or not _counts(row, local=0, players=1, level=51, stations=73, missions=287)
+                    or not _counts(row, local=0, players=1, level=50, stations=73, missions=287)
                     or not _time(seconds) or (last_seconds is not None and seconds <= last_seconds)):
                 break
             last_seconds = seconds

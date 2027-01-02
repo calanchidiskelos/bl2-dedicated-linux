@@ -14,7 +14,7 @@ class ThrowTests(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        pri=Obj(ExpLevel=51,bSaveGameLoaded=True)
+        pri=Obj(ExpLevel=50,bSaveGameLoaded=True)
         gri=Obj(PRIArray=[pri],StartGameState=4)
         game=Obj(GameReplicationInfo=gri,NumPlayers=1,MaxPlayers=1,StartGameState=4,
                  Class=Obj(Name='WillowCoopGameInfo'))

@@ -3,12 +3,10 @@ from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
 import json
-import sys
 import tempfile
 import time
 import unittest
 
-import lab
 from init_watch import iw_start_state
 from evidence import publication_evidence
 from join_flow import JoinFlow
@@ -145,14 +143,6 @@ class SelectionTests(unittest.TestCase):
         self.poll()
         self.assertEqual(self.advance.calls,0)
         self.assertEqual(self.rows()[0]['join_event'],'PostLogin')
-
-    def test_missing_isolation_flags(self):
-        base=['--world-seed','--reference-save=Save0001.sav','--discover','--broadcast',
-              '--dlc-trace','--refresh-before-travel','--init-compatibility']
-        for omit in base:
-            with patch.object(sys,'argv',['lab.py','.','steam-travel','--join-flow=selection',
-                                          *[item for item in base if item!=omit]]):
-                with self.assertRaisesRegex(SystemExit,'Join flow'):lab.main()
 
 
 class PublicationTests(unittest.TestCase):
